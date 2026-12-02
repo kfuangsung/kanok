@@ -12,6 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
 mod linear_model;
+mod tree;
 
 fn value_error(err: KanokError) -> PyErr {
     PyValueError::new_err(err.to_string())
@@ -305,5 +306,8 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(linear_model::ridge_fit, m)?)?;
     m.add_function(wrap_pyfunction!(linear_model::lasso_fit, m)?)?;
     m.add_function(wrap_pyfunction!(linear_model::logistic_regression_fit, m)?)?;
+    m.add_class::<tree::PyTree>()?;
+    m.add_function(wrap_pyfunction!(tree::tree_regressor_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(tree::tree_classifier_fit, m)?)?;
     Ok(())
 }

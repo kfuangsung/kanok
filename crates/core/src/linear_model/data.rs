@@ -2,57 +2,8 @@
 
 use ndarray::{Array1, ArrayView1, ArrayView2, Axis, CowArray, Ix1, Ix2};
 
-use crate::KanokError;
 use crate::linalg::standard;
-
-/// Checks `x` (`n × d`) and `y` (`n`): matching lengths, non-empty, all finite.
-pub(crate) fn check_xy(x: ArrayView2<f64>, y: ArrayView1<f64>) -> Result<(), KanokError> {
-    if x.nrows() == 0 {
-        return Err(KanokError::InvalidInput("X has no samples".into()));
-    }
-    if x.ncols() == 0 {
-        return Err(KanokError::InvalidInput("X has no features".into()));
-    }
-    if x.nrows() != y.len() {
-        return Err(KanokError::InvalidInput(format!(
-            "X has {} samples but y has {}",
-            x.nrows(),
-            y.len()
-        )));
-    }
-    if !x.iter().chain(y.iter()).all(|v| v.is_finite()) {
-        return Err(KanokError::InvalidInput(
-            "X and y must not contain NaN or infinity".into(),
-        ));
-    }
-    Ok(())
-}
-
-/// Checks that `x` has the `d` features a model was fitted on, and is finite.
-pub(crate) fn check_features(x: ArrayView2<f64>, d: usize) -> Result<(), KanokError> {
-    if x.ncols() != d {
-        return Err(KanokError::DimensionMismatch {
-            expected: d,
-            got: x.ncols(),
-        });
-    }
-    if !x.iter().all(|v| v.is_finite()) {
-        return Err(KanokError::InvalidInput(
-            "X must not contain NaN or infinity".into(),
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn check_non_negative(name: &str, value: f64) -> Result<(), KanokError> {
-    if value >= 0. && value.is_finite() {
-        Ok(())
-    } else {
-        Err(KanokError::InvalidParameter(format!(
-            "{name} must be a finite number >= 0, got {value}"
-        )))
-    }
-}
+pub(crate) use crate::validate::{check_features, check_non_negative, check_xy};
 
 /// Training data, centered when fitting an intercept.
 ///
@@ -102,8 +53,20 @@ mod tests {
         let x = array![[1., 2.], [3., 4.]];
         assert!(check_xy(x.view(), array![1.].view()).is_err());
         assert!(check_xy(x.view(), array![1., f64::NAN].view()).is_err());
-        assert!(check_xy(ndarray::Array2::zeros((0, 2)).view(), array![].view()).is_err());
-        assert!(check_xy(ndarray::Array2::zeros((2, 0)).view(), array![1., 2.].view()).is_err());
+        assert!(
+            check_xy(
+                ndarray::Array2::<f64>::zeros((0, 2)).view(),
+                array![].view()
+            )
+            .is_err()
+        );
+        assert!(
+            check_xy(
+                ndarray::Array2::<f64>::zeros((2, 0)).view(),
+                array![1., 2.].view()
+            )
+            .is_err()
+        );
         assert!(check_xy(x.view(), array![1., 2.].view()).is_ok());
         assert!(check_non_negative("alpha", -1.).is_err());
         assert!(check_non_negative("alpha", f64::INFINITY).is_err());

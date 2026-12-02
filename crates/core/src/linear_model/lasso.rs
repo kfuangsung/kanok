@@ -260,7 +260,7 @@ mod tests {
     fn large_alpha_gives_all_zeros() {
         let (x, y, _) = regression_data(50, 3, 13);
         let m = Lasso::new().alpha(1e6).fit(x.view(), y.view()).unwrap();
-        assert_eq!(m.coef, Array1::zeros(3));
+        assert_eq!(m.coef, Array1::<f64>::zeros(3));
         assert_abs_diff_eq!(m.intercept, y.mean().unwrap(), epsilon = 1e-12);
         assert_eq!(m.n_iter, 0); // optimal before the first sweep
     }
