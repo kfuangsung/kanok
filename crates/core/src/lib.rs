@@ -10,6 +10,7 @@ pub mod optim;
 pub mod random_projection;
 pub mod retrieval;
 mod rng;
+pub mod svm;
 pub mod tree;
 mod validate;
 
