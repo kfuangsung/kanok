@@ -4,7 +4,7 @@ Retrieval and classic ML algorithms written from scratch in Rust: BM25 (Lucene I
 cosine search (rayon + GEMM tiles), an HNSW approximate nearest-neighbor index, linear models
 with scikit-learn's objectives (least squares, Ridge, Lasso, logistic regression; faer for the
 linear algebra), scikit-learn's tree algorithms (CART decision trees, random forests, gradient
-boosting; rayon-parallel), and k-means, PCA and random projections.
+boosting; rayon-parallel), support vector machines, and k-means, PCA and random projections.
 
 ```bash
 cargo add kanok-core   # Rust 1.88+

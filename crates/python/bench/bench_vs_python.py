@@ -301,6 +301,52 @@ def bench_compression(n: int, dim: int, k: int, n_queries: int) -> None:
         compression_rows.append((f"{name} ({k}-d)", fmt(t_fit), f"{recall:.3f}", fmt(t_q), f"{small.nbytes / 2**20:,.0f} MiB"))
 
 
+def alternate(ref, ours, repeat: int) -> tuple[list[float], list[float]]:
+    """Wall times of both, alternating run by run so that drift hits both alike."""
+    ref(), ours()
+    t_ref, t_ours = [], []
+    for _ in range(repeat):
+        for fn, times in ((ref, t_ref), (ours, t_ours)):
+            t = time.perf_counter()
+            fn()
+            times.append(time.perf_counter() - t)
+    return t_ref, t_ours
+
+
+def bench_svm(s: int) -> None:
+    """SVC and SVR vs scikit-learn (libsvm, single-threaded).
+
+    Run with RAYON_NUM_THREADS=1 for kanok's single-threaded times.
+    """
+    try:
+        from sklearn import svm as sk
+        from sklearn.datasets import make_classification, make_friedman1
+        from sklearn.preprocessing import StandardScaler
+    except ImportError:
+        print("scikit-learn not installed: skipping SVM", file=sys.stderr)
+        return
+
+    def case(name, ours, ref, X, y, repeat):
+        ours.fit(X, y), ref.fit(X, y)
+        for what, f, g in [
+            ("fit", lambda: ref.fit(X, y), lambda: ours.fit(X, y)),
+            ("predict", lambda: ref.predict(X), lambda: ours.predict(X)),
+        ]:
+            a, b = alternate(f, g, repeat)
+            medians = f"medians {fmt(float(np.median(a)))}, {fmt(float(np.median(b)))}"
+            row(f"{name} {what}, {X.shape[0]:,} x {X.shape[1]} ({medians})", "scikit-learn", min(a), min(b))
+
+    for n in (2_000, 10_000, 20_000):
+        X, y = make_classification(n // s, 20, n_informative=10, random_state=0)
+        case("SVC rbf", kanok.SVC(), sk.SVC(), X, y, 5)
+        if n <= 10_000:
+            case("SVC linear", kanok.SVC(kernel="linear"), sk.SVC(kernel="linear"), X, y, 3)
+    for n in (2_000, 10_000):
+        X, y = make_friedman1(n // s, 20, noise=0.5, random_state=0)
+        X = StandardScaler().fit_transform(X)
+        case("SVR rbf", kanok.SVR(), sk.SVR(), X, y, 5)
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--quick", action="store_true", help="smaller sizes")
@@ -313,6 +359,7 @@ def main() -> None:
     bench_trees(100_000 // s, 20_000 // s, 20)
     bench_unsupervised(s)
     bench_compression(50_000 // s, 1024, 256, 1000)
+    bench_svm(s)
 
     print("| Task | Baseline | kanok | Speed-up |")
     print("|---|---|---|---|")

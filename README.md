@@ -8,8 +8,8 @@ Fast retrieval and classic ML algorithms, written from scratch in Rust, with Pyt
 **Status:** Phase A (retrieval) is done: BM25 keyword search, exact top-k cosine search and an
 HNSW approximate nearest-neighbor index. Phase B (classic ML) has linear models (least squares,
 Ridge, Lasso, logistic regression), tree models (decision trees, random forests, gradient
-boosting) and unsupervised models (k-means, PCA, random projections). UMAP, SVM, Gaussian
-processes and GPU versions come later.
+boosting), support vector machines, and unsupervised models (k-means, PCA, random projections).
+Bayesian optimization, UMAP and GPU versions come later.
 
 | Package | What it is |
 |---|---|
@@ -107,6 +107,26 @@ Features are cast to `float32` (as scikit-learn does for trees); NaN is rejected
 `random_state=None` draws a seed from NumPy's global RNG. Forests use all cores (limit with
 `RAYON_NUM_THREADS`).
 
+### Support vector machines
+
+scikit-learn's `SVC` and `SVR`: linear, RBF, polynomial and sigmoid kernels, any number of
+classes (one-vs-one), `sample_weight` and `class_weight`. Scale the features first.
+
+```python
+from kanok import SVC, SVR
+
+clf = SVC(C=1.0, kernel="rbf", gamma="scale").fit(X, labels)
+clf.predict(X_test); clf.decision_function(X_test)
+clf.support_vectors_, clf.dual_coef_, clf.intercept_
+
+SVR(kernel="rbf", C=10.0, epsilon=0.1).fit(X, y).predict(X_test)
+```
+
+Differences from scikit-learn: kernel values are `float64` (libsvm uses `float32`);
+`support_` always indexes the `X` you passed (with zero sample weights, scikit-learn's counts only
+the other rows); a kernel value that overflows is an error. Not supported: `probability`,
+precomputed or callable kernels, sparse input.
+
 ### Clustering and dimensionality reduction
 
 ```python
@@ -164,6 +184,11 @@ use kanok_core::decomposition::{NComponents, Pca};
 let km = KMeans::new(8).random_state(0).fit(x.view())?;   // km.labels, km.centers
 let pca = Pca::new(NComponents::Count(50)).fit(x.view())?;
 let z = pca.transform(x.view())?;
+
+use kanok_core::svm::{Kernel, Svc, Svr};
+
+let svc = Svc::new().kernel(Kernel::Rbf { gamma: 0.1 }).fit(x.view(), classes.view())?;
+let svr = Svr::new().kernel(Kernel::Linear).epsilon(0.1).fit(x.view(), y.view())?;
 ```
 
 ## How results are checked
@@ -180,6 +205,8 @@ let z = pca.transform(x.view())?;
 | Decision trees | scikit-learn, every criterion, with/without `sample_weight` | node by node: same features, thresholds, children, sample counts; values and importances within 1e-12 |
 | Random forests | scikit-learn | without bootstrap or feature sampling: equal to 1e-12; otherwise held-out score within 0.02 (mean of 3 seeds), importances within 0.02 |
 | Gradient boosting | scikit-learn (regression, binary and 3-class) | predictions, probabilities, `decision_function` and `train_score_` within 1e-8 (observed ~1e-14) |
+| SVC, SVR | the optimality conditions in float64, at `tol=1e-9` | feasible; KKT violation below 2e-9 (SVR residuals within 5e-9); relative duality gap below 1e-8 (not for sigmoid, which isn't positive semidefinite); SVC's dual objective at least as good as scikit-learn's |
+| SVC, SVR | scikit-learn (4 kernels, weights; SVC: 2 and 3 classes) | decision values and predictions within 1e-4 (1e-3 linear); libsvm's `float32` kernel limits the comparison |
 | KMeans | scikit-learn, same starting centers (incl. weights, an empty cluster) | same labels and `n_iter_`, centers within 1e-10 (observed ~1e-15); k-means++ / random: best of 10 within 1% inertia |
 | PCA | scikit-learn's same solver (`full`, `covariance_eigh`), tall / wide / square | same signs; components within 1e-8 (observed ~1e-15), variances within 1e-8; `randomized` within 1e-6 of the exact answer on a decaying spectrum |
 | Random projections | scikit-learn | same Johnson–Lindenstrauss size; entry distributions and density; >99% of distances within (1 ± ε) |
@@ -232,6 +259,23 @@ Reproduce with `python crates/python/bench/bench_vs_python.py`; Rust-only number
 | GaussianRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 30.8 ms | 24.7 ms | 1.2x |
 | SparseRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 157.4 ms | 12.7 ms | 12.4x |
 
+**Support vector machines** on 20 features. libsvm is single-threaded, so kanok's times are given
+for 16 threads and for one. Minimum of 3–5 runs alternating between the libraries (medians are
+within 5%); the speed-up is scikit-learn's time over kanok's.
+
+| Task | scikit-learn | kanok, 16 threads | kanok, 1 thread |
+|---|---|---|---|
+| SVC rbf fit, 2,000 rows | 28 ms | 25 ms (1.1x) | 35 ms (0.8x) |
+| SVC rbf fit, 10,000 rows | 390 ms | 266 ms (1.5x) | 602 ms (0.6x) |
+| SVC rbf fit, 20,000 rows | 1,479 ms | 825 ms (1.8x) | 2,334 ms (0.6x) |
+| SVC linear fit, 2,000 rows | 174 ms | 200 ms (0.9x) | 239 ms (0.7x) |
+| SVC linear fit, 10,000 rows | 6,656 ms | 7,257 ms (0.9x) | 7,845 ms (0.9x) |
+| SVR rbf fit, 2,000 rows | 74 ms | 65 ms (1.1x) | 109 ms (0.7x) |
+| SVR rbf fit, 10,000 rows | 1,921 ms | 1,383 ms (1.4x) | 2,715 ms (0.7x) |
+| SVC rbf predict, 10,000 rows | 544 ms | 26 ms (21x) | 176 ms (3.1x) |
+| SVC linear predict, 10,000 rows | 616 ms | 47 ms (13x) | 314 ms (2.0x) |
+| SVR rbf predict, 10,000 rows | 2,500 ms | 115 ms (22x) | 788 ms (3.2x) |
+
 **Embedding compression**: 50,000 synthetic 1024-d embeddings (200 clusters in a 96-d subspace
 plus noise, unit length) compressed to 256-d, then exact cosine top-10 for 1000 queries with
 `CosineIndex`. Recall@10 is against the same search on the uncompressed vectors.
@@ -275,6 +319,9 @@ Notes:
   so its row shows each one's largest component error against the exact solution for one seed.
   Over 20 seeds the median error is 7.5e-03 for both; the worst was 6e-02 (kanok) and 2e-02
   (scikit-learn).
+- **SVM**: shrinking (on by default) pays off when fitting takes many steps: the linear SVC at
+  10,000 rows took 31 s without it. With RBF at 10,000 rows it saves time on 16 threads (262 ms vs
+  329 ms without) but costs time on one (596 ms vs 394 ms); pass `shrinking=False` there.
 - **Embedding compression** shows the size–recall trade-off on data built to have low-dimensional
   structure, which favors PCA: it keeps 98% of the top-10 neighbors at a quarter of the size, with
   2.8x faster search. Random projections fit in under 50 ms but keep 54% at 256-d (65% at 512-d).
