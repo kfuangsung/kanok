@@ -1,9 +1,10 @@
 # kanok-core
 
 Retrieval and classic ML algorithms written from scratch in Rust: BM25 (Lucene IDF), exact top-k
-cosine search (rayon + GEMM tiles), an HNSW approximate nearest-neighbor index, and linear models
+cosine search (rayon + GEMM tiles), an HNSW approximate nearest-neighbor index, linear models
 with scikit-learn's objectives (least squares, Ridge, Lasso, logistic regression; faer for the
-linear algebra).
+linear algebra), and scikit-learn's tree algorithms (CART decision trees, random forests, gradient
+boosting; rayon-parallel).
 
 ```bash
 cargo add kanok-core   # Rust 1.88+
@@ -25,6 +26,10 @@ let hits = hnsw.search(query.view(), 10, 64)?;
 use kanok_core::linear_model::{Lasso, LogisticRegression};
 let model = Lasso::new().alpha(0.1).fit(x.view(), y.view())?;
 let clf = LogisticRegression::new().c(1.0).fit(x.view(), labels01.view())?;
+
+use kanok_core::ensemble::GradientBoostingRegressor;
+let gb = GradientBoostingRegressor::new().learning_rate(0.1).fit(x32.view(), y.view())?; // f32 X
+let y_hat = gb.predict(x32_test.view())?;
 ```
 
 Python bindings: `pip install kanok`. Benchmarks and details:
