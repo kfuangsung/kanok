@@ -1,5 +1,5 @@
-//! Support vector machines: [`Svc`] solves the same problem as scikit-learn's
-//! `SVC` (libsvm's C-SVC).
+//! Support vector machines: [`Svc`] and [`Svr`] solve the same problems as
+//! scikit-learn's `SVC` and `SVR` (libsvm's C-SVC and ε-SVR).
 //!
 //! A kernel SVM looks for `f(x) = Σ βᵢ K(xᵢ, x) − ρ`. Its dual problem, written
 //! in signed coefficients `β = y·α`, is a quadratic program over a box with
@@ -22,9 +22,11 @@ mod kernel;
 mod rows;
 mod smo;
 mod svc;
+mod svr;
 
 pub use kernel::Kernel;
 pub use svc::{Svc, SvcModel};
+pub use svr::{Svr, SvrModel};
 
 #[cfg(test)]
 mod tests;

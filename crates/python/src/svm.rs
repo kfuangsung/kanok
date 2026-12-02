@@ -2,7 +2,7 @@
 //! (`kanok/svm.py`): they resolve `gamma`, labels and class weights, and apply
 //! scikit-learn's sign convention for two classes.
 
-use kanok_core::svm::{Kernel, Svc, SvcModel};
+use kanok_core::svm::{Kernel, Svc, SvcModel, Svr, SvrModel};
 use numpy::ndarray::Array1;
 use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike1, PyArrayLike2};
 use pyo3::exceptions::PyValueError;
@@ -137,4 +137,88 @@ pub fn svc_fit<'py>(
         .detach(|| model.fit_weighted(x, y, w))
         .map_err(value_error)?;
     Ok(PySvcModel { inner })
+}
+
+/// A fitted support vector regression.
+#[pyclass(name = "SvrModel", module = "kanok._kanok", frozen)]
+pub struct PySvrModel {
+    inner: SvrModel,
+}
+
+#[pymethods]
+impl PySvrModel {
+    #[getter]
+    fn support<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<i32>> {
+        indices(py, &self.inner.support)
+    }
+
+    #[getter]
+    fn support_vectors<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        self.inner.support_vectors.clone().into_pyarray(py)
+    }
+
+    #[getter]
+    fn dual_coef<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.dual_coef.clone().into_pyarray(py)
+    }
+
+    #[getter]
+    fn intercept(&self) -> f64 {
+        self.inner.intercept
+    }
+
+    #[getter]
+    fn n_iter(&self) -> usize {
+        self.inner.n_iter
+    }
+
+    #[getter]
+    fn converged(&self) -> bool {
+        self.inner.converged
+    }
+
+    fn predict<'py>(&self, py: Python<'py>, x: X<'py>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        let x = x.as_array();
+        let out = py.detach(|| self.inner.predict(x)).map_err(value_error)?;
+        Ok(out.into_pyarray(py))
+    }
+}
+
+/// Fits a support vector regression.
+#[pyfunction]
+#[pyo3(signature = (
+    x, y, sample_weight = None, epsilon = 0.1, c = 1.0, kernel = "rbf", degree = 3, gamma = 1.0,
+    coef0 = 0.0, tol = 1e-3, cache_size = 200.0, max_iter = None, shrinking = true,
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn svr_fit<'py>(
+    py: Python<'py>,
+    x: X<'py>,
+    y: PyArrayLike1<'py, f64, AllowTypeChange>,
+    sample_weight: Weights<'py>,
+    epsilon: f64,
+    c: f64,
+    kernel: &str,
+    degree: u32,
+    gamma: f64,
+    coef0: f64,
+    tol: f64,
+    cache_size: f64,
+    max_iter: Option<usize>,
+    shrinking: bool,
+) -> PyResult<PySvrModel> {
+    let model = Svr::new()
+        .epsilon(epsilon)
+        .kernel(self::kernel(kernel, degree, gamma, coef0)?)
+        .c(c)
+        .tol(tol)
+        .cache_size_mb(cache_size)
+        .max_iter(max_iter)
+        .shrinking(shrinking);
+    let (x, y) = (x.as_array(), y.as_array());
+    let w = sample_weight.as_ref().map(|w| w.as_array());
+    let inner = py
+        .detach(|| model.fit_weighted(x, y, w))
+        .map_err(value_error)?;
+    Ok(PySvrModel { inner })
 }
