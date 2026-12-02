@@ -1,0 +1,554 @@
+//! HNSW (Hierarchical Navigable Small World) approximate nearest-neighbor
+//! search over cosine similarity.
+//!
+//! Follows Malkov & Yashunin (2016), "Efficient and robust approximate nearest
+//! neighbor search using Hierarchical Navigable Small World graphs":
+//! a stack of proximity graphs where each node appears on layer 0 and, with
+//! exponentially decaying probability, on higher layers. A search descends
+//! greedily from the sparse top layer, then does a best-first search with a
+//! candidate list of size `ef` on layer 0.
+//!
+//! Vectors are L2-normalized on insert, and the distance used internally is
+//! `-dot(q, x)`: smaller is closer, and the reported score `dot(q, x)` is the
+//! cosine similarity, comparable with [`super::CosineIndex`].
+
+use std::cmp::{Ordering, Reverse};
+use std::collections::BinaryHeap;
+
+use ndarray::{ArrayView1, ArrayView2};
+use rayon::prelude::*;
+
+use super::vector::{dot, normalize};
+use crate::KanokError;
+
+/// Highest layer a node can be assigned to (only reached with absurd luck).
+const MAX_LEVEL: usize = 32;
+
+/// Builder for [`Hnsw`].
+#[derive(Debug, Clone)]
+pub struct HnswBuilder {
+    m: usize,
+    ef_construction: usize,
+    seed: u64,
+}
+
+impl Default for HnswBuilder {
+    fn default() -> Self {
+        Self {
+            m: 16,
+            ef_construction: 200,
+            seed: 42,
+        }
+    }
+}
+
+impl HnswBuilder {
+    /// Links per node on layers ≥ 1 (layer 0 gets `2 * m`). Default 16.
+    pub fn m(mut self, m: usize) -> Self {
+        self.m = m;
+        self
+    }
+
+    /// Candidate list size while inserting. Larger: better graph, slower build. Default 200.
+    pub fn ef_construction(mut self, ef: usize) -> Self {
+        self.ef_construction = ef;
+        self
+    }
+
+    /// Seed for the layer assignment, so builds are reproducible. Default 42.
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self
+    }
+
+    pub fn build(self, dim: usize) -> Result<Hnsw, KanokError> {
+        if dim == 0 {
+            return Err(KanokError::InvalidParameter("dim must be > 0".into()));
+        }
+        if self.m < 2 {
+            return Err(KanokError::InvalidParameter("m must be >= 2".into()));
+        }
+        if self.ef_construction == 0 {
+            return Err(KanokError::InvalidParameter(
+                "ef_construction must be > 0".into(),
+            ));
+        }
+        Ok(Hnsw {
+            dim,
+            m: self.m,
+            m0: 2 * self.m,
+            ef_construction: self.ef_construction,
+            level_mult: 1. / (self.m as f64).ln(),
+            vectors: Vec::new(),
+            links: Vec::new(),
+            entry: None,
+            max_level: 0,
+            rng: SplitMix64(self.seed),
+        })
+    }
+}
+
+/// An HNSW index. Build with [`Hnsw::builder`].
+#[derive(Debug, Clone)]
+pub struct Hnsw {
+    dim: usize,
+    m: usize,
+    m0: usize,
+    ef_construction: usize,
+    /// `mL` in the paper: a node's level is `floor(-ln(U) * mL)`.
+    level_mult: f64,
+    /// Row-major normalized vectors.
+    vectors: Vec<f32>,
+    /// `links[node][layer]` = neighbor ids of `node` on `layer`.
+    links: Vec<Vec<Vec<u32>>>,
+    entry: Option<u32>,
+    max_level: usize,
+    rng: SplitMix64,
+}
+
+impl Hnsw {
+    pub fn builder() -> HnswBuilder {
+        HnswBuilder::default()
+    }
+
+    pub fn dim(&self) -> usize {
+        self.dim
+    }
+
+    pub fn len(&self) -> usize {
+        self.links.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.links.is_empty()
+    }
+
+    /// Inserts the rows of `embeddings`; their ids continue from [`Self::len`].
+    pub fn add(&mut self, embeddings: ArrayView2<f32>) -> Result<(), KanokError> {
+        check_dim(self.dim, embeddings.ncols())?;
+        if self.len() + embeddings.nrows() > u32::MAX as usize {
+            return Err(KanokError::InvalidParameter(
+                "index holds at most u32::MAX vectors".into(),
+            ));
+        }
+        self.vectors.reserve(embeddings.len());
+        self.links.reserve(embeddings.nrows());
+        let mut visited = Visited::new(self.len() + embeddings.nrows());
+        let mut v = vec![0f32; self.dim];
+        for row in embeddings.rows() {
+            v.iter_mut().zip(row.iter()).for_each(|(d, s)| *d = *s);
+            normalize(&mut v);
+            self.insert(&v, &mut visited);
+        }
+        Ok(())
+    }
+
+    /// The approximate `k` most similar vectors as `(id, cosine similarity)`,
+    /// best first. `ef` (raised to at least `k`) trades speed for recall.
+    pub fn search(
+        &self,
+        query: ArrayView1<f32>,
+        k: usize,
+        ef: usize,
+    ) -> Result<Vec<(usize, f32)>, KanokError> {
+        check_dim(self.dim, query.len())?;
+        let mut visited = Visited::new(self.len());
+        Ok(self.search_one(query, k, ef, &mut visited))
+    }
+
+    /// [`Self::search`] for each row of `queries`, in parallel.
+    pub fn search_batch(
+        &self,
+        queries: ArrayView2<f32>,
+        k: usize,
+        ef: usize,
+    ) -> Result<Vec<Vec<(usize, f32)>>, KanokError> {
+        check_dim(self.dim, queries.ncols())?;
+        let rows: Vec<ArrayView1<f32>> = queries.rows().into_iter().collect();
+        Ok(rows
+            .into_par_iter()
+            .map_init(
+                || Visited::new(self.len()),
+                |visited, q| self.search_one(q, k, ef, visited),
+            )
+            .collect())
+    }
+
+    fn search_one(
+        &self,
+        query: ArrayView1<f32>,
+        k: usize,
+        ef: usize,
+        visited: &mut Visited,
+    ) -> Vec<(usize, f32)> {
+        let Some(entry) = self.entry else {
+            return Vec::new();
+        };
+        if k == 0 {
+            return Vec::new();
+        }
+        let mut q = query.to_vec();
+        normalize(&mut q);
+
+        let mut eps = vec![self.cand(&q, entry)];
+        for layer in (1..=self.max_level).rev() {
+            eps = self.search_layer(&q, &eps, 1, layer, visited);
+        }
+        self.search_layer(&q, &eps, ef.max(k), 0, visited)
+            .into_iter()
+            .take(k)
+            .map(|c| (c.id as usize, -c.dist))
+            .collect()
+    }
+
+    /// Inserts one normalized vector (Algorithm 1 in the paper).
+    fn insert(&mut self, v: &[f32], visited: &mut Visited) {
+        let id = self.len() as u32;
+        let level = self.random_level();
+        self.vectors.extend_from_slice(v);
+        self.links.push(vec![Vec::new(); level + 1]);
+
+        let Some(entry) = self.entry else {
+            self.entry = Some(id);
+            self.max_level = level;
+            return;
+        };
+
+        // Greedy descent through the layers above the new node's level.
+        let mut eps = vec![self.cand(v, entry)];
+        for layer in (level + 1..=self.max_level).rev() {
+            eps = self.search_layer(v, &eps, 1, layer, visited);
+        }
+
+        // Connect on every layer the new node lives on.
+        for layer in (0..=level.min(self.max_level)).rev() {
+            let found = self.search_layer(v, &eps, self.ef_construction, layer, visited);
+            let neighbors = self.select_neighbors(&found, self.m);
+            let cap = self.max_links(layer);
+            for &nb in &neighbors {
+                self.links[nb as usize][layer].push(id);
+                if self.links[nb as usize][layer].len() > cap {
+                    self.prune(nb, layer, cap);
+                }
+            }
+            self.links[id as usize][layer] = neighbors;
+            eps = found;
+        }
+
+        if level > self.max_level {
+            self.max_level = level;
+            self.entry = Some(id);
+        }
+    }
+
+    /// Best-first search on one layer (Algorithm 2). Returns up to `ef`
+    /// nodes, closest first.
+    fn search_layer(
+        &self,
+        q: &[f32],
+        entry_points: &[Cand],
+        ef: usize,
+        layer: usize,
+        visited: &mut Visited,
+    ) -> Vec<Cand> {
+        visited.reset(self.len());
+        // `candidates` pops the closest unexplored node; `found` pops the
+        // farthest of the current best `ef`.
+        let mut candidates = BinaryHeap::with_capacity(ef * 2);
+        let mut found = BinaryHeap::with_capacity(ef + 1);
+        for &ep in entry_points {
+            if visited.insert(ep.id) {
+                candidates.push(Reverse(ep));
+                found.push(ep);
+            }
+        }
+        while found.len() > ef {
+            found.pop();
+        }
+
+        while let Some(Reverse(c)) = candidates.pop() {
+            let farthest = found.peek().map_or(f32::INFINITY, |f: &Cand| f.dist);
+            if c.dist > farthest {
+                break; // every remaining candidate is farther than all results
+            }
+            for &nb in &self.links[c.id as usize][layer] {
+                if !visited.insert(nb) {
+                    continue;
+                }
+                let cand = self.cand(q, nb);
+                if found.len() < ef || cand.dist < found.peek().map_or(f32::INFINITY, |f| f.dist) {
+                    candidates.push(Reverse(cand));
+                    found.push(cand);
+                    if found.len() > ef {
+                        found.pop();
+                    }
+                }
+            }
+        }
+        found.into_sorted_vec()
+    }
+
+    /// Neighbor-selection heuristic (Algorithm 4, keeping pruned links to
+    /// fill up to `m`). `candidates` must be sorted closest first.
+    ///
+    /// A candidate is kept only if it is closer to the base node than to every
+    /// neighbor already kept. This spreads links in different directions
+    /// instead of clustering them, which keeps the graph navigable.
+    fn select_neighbors(&self, candidates: &[Cand], m: usize) -> Vec<u32> {
+        if candidates.len() <= m {
+            return candidates.iter().map(|c| c.id).collect();
+        }
+        let mut kept: Vec<u32> = Vec::with_capacity(m);
+        let mut pruned: Vec<u32> = Vec::new();
+        for c in candidates {
+            if kept.len() >= m {
+                break;
+            }
+            let diverse = kept
+                .iter()
+                .all(|&s| -dot(self.vector(c.id), self.vector(s)) > c.dist);
+            if diverse {
+                kept.push(c.id);
+            } else {
+                pruned.push(c.id);
+            }
+        }
+        let missing = m - kept.len();
+        kept.extend(pruned.into_iter().take(missing));
+        kept
+    }
+
+    /// Shrinks `node`'s links on `layer` back to `cap`.
+    fn prune(&mut self, node: u32, layer: usize, cap: usize) {
+        let base = self.vector(node);
+        let mut cands: Vec<Cand> = self.links[node as usize][layer]
+            .iter()
+            .map(|&id| Cand {
+                dist: -dot(base, self.vector(id)),
+                id,
+            })
+            .collect();
+        cands.sort_unstable();
+        self.links[node as usize][layer] = self.select_neighbors(&cands, cap);
+    }
+
+    fn max_links(&self, layer: usize) -> usize {
+        if layer == 0 { self.m0 } else { self.m }
+    }
+
+    fn random_level(&mut self) -> usize {
+        let u = self.rng.next_unit();
+        ((-u.ln() * self.level_mult) as usize).min(MAX_LEVEL)
+    }
+
+    #[inline]
+    fn vector(&self, id: u32) -> &[f32] {
+        let start = id as usize * self.dim;
+        &self.vectors[start..start + self.dim]
+    }
+
+    #[inline]
+    fn cand(&self, q: &[f32], id: u32) -> Cand {
+        Cand {
+            dist: -dot(q, self.vector(id)),
+            id,
+        }
+    }
+}
+
+/// A node with its distance to the current query; ordered by distance, then id.
+#[derive(Debug, Clone, Copy)]
+struct Cand {
+    dist: f32,
+    id: u32,
+}
+
+impl PartialEq for Cand {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+impl Eq for Cand {}
+impl PartialOrd for Cand {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Cand {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.dist
+            .total_cmp(&other.dist)
+            .then(self.id.cmp(&other.id))
+    }
+}
+
+/// Visited set that clears in O(1): a node is visited when its mark equals
+/// the current epoch, and starting a new search just bumps the epoch.
+struct Visited {
+    marks: Vec<u32>,
+    epoch: u32,
+}
+
+impl Visited {
+    fn new(n: usize) -> Self {
+        Self {
+            marks: vec![0; n],
+            epoch: 0,
+        }
+    }
+
+    fn reset(&mut self, n: usize) {
+        if self.marks.len() < n {
+            self.marks.resize(n, 0);
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.marks.fill(0);
+            self.epoch = 1;
+        }
+    }
+
+    /// Marks `id`; returns `true` if it was not visited yet.
+    #[inline]
+    fn insert(&mut self, id: u32) -> bool {
+        let mark = &mut self.marks[id as usize];
+        if *mark == self.epoch {
+            false
+        } else {
+            *mark = self.epoch;
+            true
+        }
+    }
+}
+
+/// SplitMix64: a tiny, well-mixed PRNG; plenty for picking node levels.
+#[derive(Debug, Clone)]
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in (0, 1], so `ln` is always finite.
+    fn next_unit(&mut self) -> f64 {
+        ((self.next_u64() >> 11) + 1) as f64 / (1u64 << 53) as f64
+    }
+}
+
+fn check_dim(expected: usize, got: usize) -> Result<(), KanokError> {
+    if expected == got {
+        Ok(())
+    } else {
+        Err(KanokError::DimensionMismatch { expected, got })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::retrieval::CosineIndex;
+    use ndarray::{Array2, array};
+    use std::collections::HashSet;
+
+    fn random_matrix(rows: usize, cols: usize, seed: u64) -> Array2<f32> {
+        let mut rng = SplitMix64(seed);
+        Array2::from_shape_simple_fn((rows, cols), || rng.next_unit() as f32 * 2. - 1.)
+    }
+
+    fn recall_at_k(
+        hnsw: &Hnsw,
+        data: &Array2<f32>,
+        queries: &Array2<f32>,
+        k: usize,
+        ef: usize,
+    ) -> f64 {
+        let exact = CosineIndex::from_array(data.view())
+            .unwrap()
+            .search_batch(queries.view(), k)
+            .unwrap();
+        let approx = hnsw.search_batch(queries.view(), k, ef).unwrap();
+        let hits: usize = exact
+            .iter()
+            .zip(&approx)
+            .map(|(e, a)| {
+                let truth: HashSet<_> = e.iter().map(|h| h.0).collect();
+                a.iter().filter(|h| truth.contains(&h.0)).count()
+            })
+            .sum();
+        hits as f64 / (k * queries.nrows()) as f64
+    }
+
+    #[test]
+    fn high_recall_on_random_data() {
+        let data = random_matrix(2000, 32, 1);
+        let queries = random_matrix(100, 32, 2);
+        let mut hnsw = Hnsw::builder().build(32).unwrap();
+        hnsw.add(data.view()).unwrap();
+        assert_eq!(hnsw.len(), 2000);
+        let recall = recall_at_k(&hnsw, &data, &queries, 10, 100);
+        assert!(recall >= 0.95, "recall@10 = {recall}");
+    }
+
+    #[test]
+    fn finds_itself_and_reports_cosine() {
+        let data = random_matrix(500, 16, 3);
+        let mut hnsw = Hnsw::builder().m(8).build(16).unwrap();
+        hnsw.add(data.view()).unwrap();
+        for i in [0, 123, 499] {
+            let hits = hnsw.search(data.row(i), 3, 32).unwrap();
+            assert_eq!(hits[0].0, i);
+            assert!((hits[0].1 - 1.).abs() < 1e-5);
+            assert!(hits.windows(2).all(|w| w[0].1 >= w[1].1));
+        }
+    }
+
+    #[test]
+    fn incremental_add_and_small_cases() {
+        let mut hnsw = Hnsw::builder().build(2).unwrap();
+        assert!(
+            hnsw.search(array![1., 0.].view(), 5, 10)
+                .unwrap()
+                .is_empty()
+        );
+        hnsw.add(array![[1., 0.]].view()).unwrap();
+        hnsw.add(array![[0., 1.], [1., 1.]].view()).unwrap();
+        let hits = hnsw.search(array![0., 1.].view(), 10, 10).unwrap();
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].0, 1);
+        assert!(
+            hnsw.search(array![0., 1.].view(), 0, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn same_seed_same_graph() {
+        let data = random_matrix(300, 8, 4);
+        let build = |seed| {
+            let mut h = Hnsw::builder().seed(seed).build(8).unwrap();
+            h.add(data.view()).unwrap();
+            h
+        };
+        assert_eq!(build(7).links, build(7).links);
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        assert!(Hnsw::builder().build(0).is_err());
+        assert!(Hnsw::builder().m(1).build(4).is_err());
+        assert!(Hnsw::builder().ef_construction(0).build(4).is_err());
+        let mut hnsw = Hnsw::builder().build(3).unwrap();
+        let err = Err(KanokError::DimensionMismatch {
+            expected: 3,
+            got: 2,
+        });
+        assert_eq!(hnsw.add(array![[1., 2.]].view()), err);
+        assert_eq!(hnsw.search(array![1., 2.].view(), 1, 1).map(|_| ()), err);
+    }
+}

@@ -4,7 +4,7 @@
 //! threads keep running while Rust (and rayon) does the search.
 
 use kanok_core::KanokError;
-use kanok_core::retrieval::{Bm25, CosineIndex};
+use kanok_core::retrieval::{Bm25, CosineIndex, Hnsw};
 use numpy::ndarray::{Array2, ArrayView1, ArrayView2, Ix1, Ix2};
 use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike2, PyArrayLikeDyn};
 use pyo3::exceptions::PyValueError;
@@ -215,10 +215,89 @@ impl PyCosineIndex {
     }
 }
 
+/// HNSW approximate nearest-neighbor search over cosine similarity.
+///
+/// Args:
+///     dim: vector length.
+///     m: links per node (layer 0 gets ``2 * m``). Default 16.
+///     ef_construction: candidate list size while building. Default 200.
+///     seed: seed for layer assignment, for reproducible builds. Default 42.
+#[pyclass(name = "HNSW", module = "kanok._kanok")]
+struct PyHnsw {
+    inner: Hnsw,
+}
+
+#[pymethods]
+impl PyHnsw {
+    #[new]
+    #[pyo3(signature = (dim, m = 16, ef_construction = 200, seed = 42))]
+    fn new(dim: usize, m: usize, ef_construction: usize, seed: u64) -> PyResult<Self> {
+        let inner = Hnsw::builder()
+            .m(m)
+            .ef_construction(ef_construction)
+            .seed(seed)
+            .build(dim)
+            .map_err(value_error)?;
+        Ok(Self { inner })
+    }
+
+    /// Inserts rows; their ids continue from ``len(index)``.
+    fn add(
+        &mut self,
+        py: Python<'_>,
+        embeddings: PyArrayLike2<'_, f32, AllowTypeChange>,
+    ) -> PyResult<()> {
+        let view = embeddings.as_array();
+        let inner = &mut self.inner;
+        py.detach(|| inner.add(view)).map_err(value_error)
+    }
+
+    /// Approximate ``k`` nearest neighbors: ``(indices, cosine similarities)``, best first.
+    ///
+    /// ``ef`` (raised to at least ``k``) trades speed for recall. A 2-D batch gives
+    /// ``(n_queries, min(k, len))`` arrays; missing hits are ``-1`` / ``NaN``.
+    #[pyo3(signature = (queries, k, ef = 50))]
+    fn search<'py>(
+        &self,
+        py: Python<'py>,
+        queries: PyArrayLikeDyn<'py, f32, AllowTypeChange>,
+        k: usize,
+        ef: usize,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let inner = &self.inner;
+        match Queries::from_view(queries.as_array())? {
+            Queries::One(q) => hits_1d(
+                py,
+                py.detach(|| inner.search(q, k, ef)).map_err(value_error)?,
+            ),
+            Queries::Many(qs) => {
+                let hits = py
+                    .detach(|| inner.search_batch(qs, k, ef))
+                    .map_err(value_error)?;
+                hits_2d(py, hits, k.min(inner.len()), f32::NAN)
+            }
+        }
+    }
+
+    #[getter]
+    fn dim(&self) -> usize {
+        self.inner.dim()
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.len()
+    }
+
+    fn __repr__(&self) -> String {
+        format!("HNSW(n={}, dim={})", self.inner.len(), self.inner.dim())
+    }
+}
+
 #[pymodule]
 fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<PyBm25>()?;
     m.add_class::<PyCosineIndex>()?;
+    m.add_class::<PyHnsw>()?;
     Ok(())
 }
