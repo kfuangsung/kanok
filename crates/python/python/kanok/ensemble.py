@@ -1,5 +1,10 @@
 """Tree ensembles with scikit-learn's API, built in Rust.
 
+Gradient boosting follows scikit-learn's ``GradientBoostingRegressor`` /
+``GradientBoostingClassifier`` step by step (same initial prediction, trees on
+the negative gradient, Newton-step leaf values for log loss), so without
+subsampling the fitted models match scikit-learn's to rounding.
+
 Random forests follow scikit-learn's ``RandomForestClassifier`` /
 ``RandomForestRegressor``: each tree grows on a bootstrap sample (passed as
 integer sample weights) and picks each split among ``max_features`` random
@@ -18,7 +23,12 @@ from kanok import _kanok
 from kanok._base import _BaseEstimator, _check_sample_weight, _check_X, _check_y, _r2_score
 from kanok.tree import DecisionTreeClassifier, DecisionTreeRegressor, _tree_kwargs
 
-__all__ = ["RandomForestClassifier", "RandomForestRegressor"]
+__all__ = [
+    "GradientBoostingClassifier",
+    "GradientBoostingRegressor",
+    "RandomForestClassifier",
+    "RandomForestRegressor",
+]
 
 
 def _max_samples(value, bootstrap: bool, n_samples: int, sample_weight) -> int | None:
@@ -149,7 +159,8 @@ class RandomForestClassifier(_BaseForest):
             return np.log(self.predict_proba(X))
 
     def predict(self, X) -> np.ndarray:
-        return self.classes_[np.argmax(self.predict_proba(X), axis=1)]
+        proba = self.predict_proba(X)  # checks the model is fitted first
+        return self.classes_[np.argmax(proba, axis=1)]
 
     def score(self, X, y, sample_weight=None) -> float:
         """Mean accuracy."""
@@ -210,3 +221,186 @@ class RandomForestRegressor(_BaseForest):
     def score(self, X, y, sample_weight=None) -> float:
         """Coefficient of determination R²."""
         return _r2_score(_check_y(y).astype(np.float64), self.predict(X), sample_weight)
+
+
+class _BaseGradientBoosting(_BaseEstimator):
+    _fitted_attr = "_gb"
+
+    def _boost_kwargs(self, X: np.ndarray) -> dict:
+        if not (isinstance(self.n_estimators, numbers.Integral) and self.n_estimators >= 1):
+            raise ValueError(f"n_estimators must be an int >= 1, got {self.n_estimators!r}")
+        if not self.learning_rate >= 0:
+            raise ValueError(f"learning_rate must be >= 0, got {self.learning_rate!r}")
+        if not 0.0 < self.subsample <= 1.0:
+            raise ValueError(f"subsample must be in (0, 1], got {self.subsample!r}")
+        kwargs = _tree_kwargs(self, *X.shape)
+        kwargs.update(
+            n_estimators=int(self.n_estimators),
+            learning_rate=float(self.learning_rate),
+            subsample=float(self.subsample),
+        )
+        return kwargs
+
+    def _set_model(self, gb, X: np.ndarray) -> None:
+        self._gb = gb
+        self.n_features_in_ = X.shape[1]
+        self.n_estimators_ = gb.n_estimators
+        self.train_score_ = gb.train_score
+
+    def _X(self, X) -> np.ndarray:
+        self._check_is_fitted()
+        return _check_X(X, self.n_features_in_, dtype=np.float32)
+
+    @property
+    def feature_importances_(self) -> np.ndarray:
+        """Impurity-based importances averaged over the stage trees, summing to 1."""
+        self._check_is_fitted()
+        return self._gb.feature_importances()
+
+    @property
+    def estimators_(self) -> np.ndarray:
+        """The fitted regression trees, shape ``(n_estimators_, n_trees_per_iteration_)`` (copies)."""
+        self._check_is_fitted()
+        k = getattr(self, "n_trees_per_iteration_", 1)
+        out = np.empty((self.n_estimators_, k), dtype=object)
+        for i in range(self.n_estimators_):
+            for j in range(k):
+                tree = DecisionTreeRegressor(max_depth=self.max_depth)
+                tree._set_tree(self._gb.tree(i, j), np.empty((0, self.n_features_in_)), {"max_features": None})
+                out[i, j] = tree
+        return out
+
+
+class GradientBoostingRegressor(_BaseGradientBoosting):
+    """Gradient boosting for regression (squared error).
+
+    Args:
+        loss: ``"squared_error"`` (the only one so far).
+        learning_rate: shrinks each tree's contribution (default 0.1).
+        n_estimators: number of boosting stages (default 100).
+        subsample: fraction of rows per stage; below 1 gives stochastic gradient boosting.
+        min_samples_split, min_samples_leaf, max_depth (default 3),
+        min_impurity_decrease, max_features: limits for each tree.
+        random_state: seed for ``subsample`` and ``max_features``.
+    """
+
+    _estimator_type = "regressor"
+
+    def __init__(
+        self,
+        *,
+        loss: str = "squared_error",
+        learning_rate: float = 0.1,
+        n_estimators: int = 100,
+        subsample: float = 1.0,
+        min_samples_split: int | float = 2,
+        min_samples_leaf: int | float = 1,
+        max_depth: int | None = 3,
+        min_impurity_decrease: float = 0.0,
+        random_state=None,
+        max_features: int | float | str | None = None,
+    ):
+        self.loss = loss
+        self.learning_rate = learning_rate
+        self.n_estimators = n_estimators
+        self.subsample = subsample
+        self.min_samples_split = min_samples_split
+        self.min_samples_leaf = min_samples_leaf
+        self.max_depth = max_depth
+        self.min_impurity_decrease = min_impurity_decrease
+        self.random_state = random_state
+        self.max_features = max_features
+
+    def fit(self, X, y, sample_weight=None):
+        if self.loss != "squared_error":
+            raise ValueError(f'loss must be "squared_error", got {self.loss!r}')
+        X, y = _check_X(X, dtype=np.float32), _check_y(y).astype(np.float64)
+        sample_weight = _check_sample_weight(sample_weight, X.shape[0])
+        gb = _kanok.gb_regressor_fit(X, y, sample_weight, **self._boost_kwargs(X))
+        self._set_model(gb, X)
+        return self
+
+    def predict(self, X) -> np.ndarray:
+        X = self._X(X)
+        return self._gb.predict(X)[:, 0]
+
+    def score(self, X, y, sample_weight=None) -> float:
+        """Coefficient of determination R²."""
+        return _r2_score(_check_y(y).astype(np.float64), self.predict(X), sample_weight)
+
+
+class GradientBoostingClassifier(_BaseGradientBoosting):
+    """Gradient boosting for classification (log loss), binary or multiclass.
+
+    Two classes fit one tree per stage on the log-odds; ``K > 2`` classes fit
+    ``K`` trees per stage, one per class score (softmax).
+
+    Args:
+        loss: ``"log_loss"`` (the only one so far).
+        Other arguments: as for :class:`GradientBoostingRegressor`.
+    """
+
+    _estimator_type = "classifier"
+    _multiclass = True
+
+    def __init__(
+        self,
+        *,
+        loss: str = "log_loss",
+        learning_rate: float = 0.1,
+        n_estimators: int = 100,
+        subsample: float = 1.0,
+        min_samples_split: int | float = 2,
+        min_samples_leaf: int | float = 1,
+        max_depth: int | None = 3,
+        min_impurity_decrease: float = 0.0,
+        random_state=None,
+        max_features: int | float | str | None = None,
+    ):
+        self.loss = loss
+        self.learning_rate = learning_rate
+        self.n_estimators = n_estimators
+        self.subsample = subsample
+        self.min_samples_split = min_samples_split
+        self.min_samples_leaf = min_samples_leaf
+        self.max_depth = max_depth
+        self.min_impurity_decrease = min_impurity_decrease
+        self.random_state = random_state
+        self.max_features = max_features
+
+    def fit(self, X, y, sample_weight=None):
+        if self.loss != "log_loss":
+            raise ValueError(f'loss must be "log_loss", got {self.loss!r}')
+        X, y = _check_X(X, dtype=np.float32), _check_y(y)
+        sample_weight = _check_sample_weight(sample_weight, X.shape[0])
+        self.classes_, y_encoded = np.unique(y, return_inverse=True)
+        self.n_classes_ = len(self.classes_)
+        if self.n_classes_ < 2:
+            raise ValueError(f"y needs at least 2 classes, got {self.n_classes_}")
+        self.n_trees_per_iteration_ = 1 if self.n_classes_ == 2 else self.n_classes_
+        gb = _kanok.gb_classifier_fit(X, y_encoded.astype(np.uint32), sample_weight, **self._boost_kwargs(X))
+        self._set_model(gb, X)
+        return self
+
+    def decision_function(self, X) -> np.ndarray:
+        """Log-odds of ``classes_[1]`` (two classes, shape ``(n,)``), or per-class scores ``(n, K)``."""
+        X = self._X(X)
+        raw = self._gb.decision_function(X)
+        return raw[:, 0] if self.n_classes_ == 2 else raw
+
+    def predict_proba(self, X) -> np.ndarray:
+        """Class probabilities, shape ``(n_samples, n_classes)``."""
+        X = self._X(X)
+        return self._gb.predict(X)
+
+    def predict_log_proba(self, X) -> np.ndarray:
+        with np.errstate(divide="ignore"):
+            return np.log(self.predict_proba(X))
+
+    def predict(self, X) -> np.ndarray:
+        proba = self.predict_proba(X)  # checks the model is fitted first
+        return self.classes_[np.argmax(proba, axis=1)]
+
+    def score(self, X, y, sample_weight=None) -> float:
+        """Mean accuracy."""
+        return float(np.average(self.predict(X) == _check_y(y), weights=sample_weight))
