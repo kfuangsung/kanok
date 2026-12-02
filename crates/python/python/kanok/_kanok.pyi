@@ -205,3 +205,15 @@ def kmeans_fit(
     random_state: int = 0,
     sample_weight: npt.ArrayLike | None = None,
 ) -> KMeansModel: ...
+
+# PCA: fit function behind kanok.decomposition (returns the fitted arrays).
+def pca_fit(
+    x: npt.ArrayLike,
+    n_components: int | None = None,
+    variance_ratio: float | None = None,
+    svd_solver: str = "auto",
+    whiten: bool = False,
+    iterated_power: int | None = None,
+    n_oversamples: int = 10,
+    random_state: int = 0,
+) -> dict[str, Any]: ...

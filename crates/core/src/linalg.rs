@@ -91,48 +91,136 @@ pub(crate) fn lstsq_min_norm(
 fn qr_r_and_qt_b(a: MatRef<'_, f64>, b: MatRef<'_, f64>) -> (Mat<f64>, Mat<f64>) {
     use faer::dyn_stack::{MemBuffer, MemStack};
     use faer::linalg::householder;
-    use faer::linalg::qr::no_pivoting::factor;
 
+    let qr = HouseholderQr::new(a);
     let (n, d) = a.shape();
-    let par = Par::Seq;
-    let block = factor::recommended_block_size::<f64>(n, d);
-    let mut qr = a.to_owned(); // column-major copy, factored in place
-    let mut coeff = Mat::zeros(block, d);
-    let scratch = factor::qr_in_place_scratch::<f64>(n, d, block, par, Default::default());
-    factor::qr_in_place(
-        qr.as_mut(),
-        coeff.as_mut(),
-        par,
-        MemStack::new(&mut MemBuffer::new(scratch)),
-        Default::default(),
-    );
-
-    // R is the upper triangle; the Householder vectors sit below the diagonal
-    // with an implicit 1 on it (faer's convention, see `split_LU`).
-    let r = Mat::from_fn(d, d, |i, j| if i <= j { qr[(i, j)] } else { 0. });
-    for j in 0..d {
-        for i in 0..j {
-            qr[(i, j)] = 0.;
-        }
-        qr[(j, j)] = 1.;
-    }
     let mut qtb = b.to_owned();
     let scratch =
         householder::apply_block_householder_sequence_transpose_on_the_left_in_place_scratch::<f64>(
             n,
-            block,
+            qr.block,
             qtb.ncols(),
         );
     householder::apply_block_householder_sequence_transpose_on_the_left_in_place_with_conj(
-        qr.as_ref(),
-        coeff.as_ref(),
+        qr.basis.as_ref(),
+        qr.coeff.as_ref(),
         Conj::No,
         qtb.as_mut(),
-        par,
+        Par::Seq,
         MemStack::new(&mut MemBuffer::new(scratch)),
     );
     let qtb = qtb.get(..d, ..).to_owned();
-    (r, qtb)
+    (qr.r, qtb)
+}
+
+/// `XᵀX` (`d × d`) for row-major `x`, summed over chunks of rows in parallel.
+///
+/// Each chunk's product runs single-threaded and the chunks are added in
+/// order, so the result doesn't depend on the number of threads.
+pub(crate) fn gram(x: ArrayView2<'_, f64>) -> Mat<f64> {
+    use rayon::prelude::*;
+
+    const CHUNK: usize = 4096;
+    let d = x.ncols();
+    let xs = standard(x);
+    let parts: Vec<Mat<f64>> = xs
+        .axis_chunks_iter(ndarray::Axis(0), CHUNK)
+        .into_par_iter()
+        .map(|c| {
+            let cs = standard(c);
+            let cf = as_faer(&cs);
+            let mut g = Mat::zeros(d, d);
+            faer::linalg::matmul::matmul(
+                g.as_mut(),
+                faer::Accum::Replace,
+                cf.transpose(),
+                cf,
+                1.,
+                Par::Seq,
+            );
+            g
+        })
+        .collect();
+    let mut total = Mat::zeros(d, d);
+    for p in &parts {
+        total += p;
+    }
+    total
+}
+
+/// The `R` factor (`d × d`) of a tall `a` (`n ≥ d`), single-threaded like
+/// [`qr_r_and_qt_b`]: `a` and `R` have the same singular values and right
+/// singular vectors, so an SVD of `R` stands in for one of `a`.
+pub(crate) fn qr_r(a: MatRef<'_, f64>) -> Mat<f64> {
+    HouseholderQr::new(a).r
+}
+
+/// An orthonormal basis of the columns of a tall `a`: the thin `Q` (`n × d`).
+pub(crate) fn thin_q(a: MatRef<'_, f64>) -> Mat<f64> {
+    use faer::dyn_stack::{MemBuffer, MemStack};
+    use faer::linalg::householder;
+
+    let (n, d) = a.shape();
+    let qr = HouseholderQr::new(a);
+    let mut q = Mat::from_fn(n, d, |i, j| if i == j { 1. } else { 0. });
+    let scratch = householder::apply_block_householder_sequence_on_the_left_in_place_scratch::<f64>(
+        n, qr.block, d,
+    );
+    householder::apply_block_householder_sequence_on_the_left_in_place_with_conj(
+        qr.basis.as_ref(),
+        qr.coeff.as_ref(),
+        Conj::No,
+        q.as_mut(),
+        Par::Seq,
+        MemStack::new(&mut MemBuffer::new(scratch)),
+    );
+    q
+}
+
+/// A Householder QR of a tall matrix, computed single-threaded.
+struct HouseholderQr {
+    /// Householder vectors below the diagonal, unit diagonal, zeros above.
+    basis: Mat<f64>,
+    coeff: Mat<f64>,
+    block: usize,
+    r: Mat<f64>,
+}
+
+impl HouseholderQr {
+    fn new(a: MatRef<'_, f64>) -> Self {
+        use faer::dyn_stack::{MemBuffer, MemStack};
+        use faer::linalg::qr::no_pivoting::factor;
+
+        let (n, d) = a.shape();
+        let par = Par::Seq;
+        let block = factor::recommended_block_size::<f64>(n, d);
+        let mut qr = a.to_owned(); // column-major copy, factored in place
+        let mut coeff = Mat::zeros(block, d);
+        let scratch = factor::qr_in_place_scratch::<f64>(n, d, block, par, Default::default());
+        factor::qr_in_place(
+            qr.as_mut(),
+            coeff.as_mut(),
+            par,
+            MemStack::new(&mut MemBuffer::new(scratch)),
+            Default::default(),
+        );
+
+        // R is the upper triangle; the Householder vectors sit below the diagonal
+        // with an implicit 1 on it (faer's convention, see `split_LU`).
+        let r = Mat::from_fn(d, d, |i, j| if i <= j { qr[(i, j)] } else { 0. });
+        for j in 0..d {
+            for i in 0..j {
+                qr[(i, j)] = 0.;
+            }
+            qr[(j, j)] = 1.;
+        }
+        Self {
+            basis: qr,
+            coeff,
+            block,
+            r,
+        }
+    }
 }
 
 /// `V Σ⁺ Uᵀ b`, treating singular values `≤ rcond · σ_max` as zero.
