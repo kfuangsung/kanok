@@ -11,6 +11,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
+mod linear_model;
+
 fn value_error(err: KanokError) -> PyErr {
     PyValueError::new_err(err.to_string())
 }
@@ -299,5 +301,9 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyBm25>()?;
     m.add_class::<PyCosineIndex>()?;
     m.add_class::<PyHnsw>()?;
+    m.add_function(wrap_pyfunction!(linear_model::linear_regression_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(linear_model::ridge_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(linear_model::lasso_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(linear_model::logistic_regression_fit, m)?)?;
     Ok(())
 }

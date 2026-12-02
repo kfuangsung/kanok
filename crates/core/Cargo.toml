@@ -1,25 +1,31 @@
 [package]
 name = "kanok-core"
-description = "Fast retrieval and classic ML algorithms (BM25, cosine top-k, HNSW), written from scratch in Rust"
+description = "Retrieval and classic ML algorithms (BM25, cosine top-k, HNSW, linear models), written from scratch in Rust"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["bm25", "hnsw", "vector-search", "retrieval", "nearest-neighbor"]
+keywords = ["bm25", "hnsw", "vector-search", "machine-learning", "regression"]
 categories = ["algorithms", "science", "text-processing"]
 
 [dependencies]
-ndarray = "0.17.2"
+faer = { version = "0.24.4", default-features = false, features = ["std", "rayon"] }
+ndarray = { version = "0.17.2", features = ["rayon"] }
 rayon = "1.12.0"
 rustc-hash = "2.1.3"
 thiserror = "2.0.21"
 
 [dev-dependencies]
-approx = "0.7.0"
+approx = "0.5"
+ndarray = { version = "0.17.2", features = ["approx"] }
 criterion = "0.8.2"
 
 [[bench]]
 name = "retrieval"
+harness = false
+
+[[bench]]
+name = "linear_model"
 harness = false
