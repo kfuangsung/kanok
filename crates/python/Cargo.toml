@@ -14,4 +14,4 @@ crate-type = ["cdylib"]
 [dependencies]
 kanok-core = { path = "../core", version = "0.1.0" }
 numpy = "0.30.0"
-pyo3 = { version = "0.30.1", features = ["abi3-py39", "extension-module"] }
+pyo3 = { version = "0.30.1", features = ["abi3-py310", "extension-module"] }
