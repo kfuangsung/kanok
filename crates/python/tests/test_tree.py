@@ -1,9 +1,10 @@
 """kanok.tree against scikit-learn's decision trees on the same data.
 
-scikit-learn visits features in random order and keeps the first of exactly
-tied splits; kanok takes the lowest feature index. The exact comparisons use
-settings where no node has a tie (checked when the tests were written), so
-the trees must agree node by node.
+When two splits of a node tie exactly, scikit-learn keeps the first in a
+random feature order and kanok the lowest feature index, so the trees can
+differ below such a node. The comparison walks both trees node by node and
+requires every difference to be a tie (equal impurity after the split); the
+settings below were chosen to have no ties, and then everything must match.
 """
 
 import numpy as np
@@ -23,17 +24,56 @@ from kanok.linear_model import NotFittedError  # noqa: E402
 STRUCTURE = ["feature", "threshold", "children_left", "children_right", "n_node_samples"]
 
 
-def assert_same_tree(ours, ref, X, atol=0.0):
+def impurity_sum(y, w, kind):
+    """Weighted impurity × total weight of the samples ``y``."""
+    total = w.sum()
+    if total == 0:
+        return 0.0
+    if kind == "squared_error":
+        return float(np.sum(w * (y - np.average(y, weights=w)) ** 2))
+    p = np.bincount(y, weights=w) / total
+    p = p[p > 0]
+    if kind == "gini":
+        return float(total * (1 - np.sum(p**2)))
+    return float(-total * np.sum(p * np.log2(p)))
+
+
+def assert_same_tree(ours, ref, X, y, sample_weight=None, kind="squared_error", atol=0.0):
+    """Walks both trees together; returns how many (tied) splits differed."""
     a, b = ours.tree_, ref.tree_
-    assert a.node_count == b.node_count
-    for name in STRUCTURE:
-        np.testing.assert_array_equal(getattr(a, name), getattr(b, name), err_msg=name)
-    np.testing.assert_allclose(a.weighted_n_node_samples, b.weighted_n_node_samples, rtol=1e-12)
-    np.testing.assert_allclose(a.value, b.value, rtol=1e-12, atol=atol)
-    np.testing.assert_allclose(a.impurity, b.impurity, rtol=1e-9, atol=1e-9 * b.impurity.max())
-    np.testing.assert_allclose(ours.feature_importances_, ref.feature_importances_, atol=1e-12)
-    np.testing.assert_array_equal(ours.apply(X), ref.apply(X))
-    assert ours.get_depth() == ref.get_depth() and ours.get_n_leaves() == ref.get_n_leaves()
+    X32 = np.asarray(X, dtype=np.float32)
+    w = np.ones(len(y)) if sample_weight is None else np.asarray(sample_weight, dtype=float)
+    ties = 0
+    stack = [(0, 0, np.ones(len(y), dtype=bool))]
+    while stack:
+        i, j, mask = stack.pop()
+        assert a.n_node_samples[i] == b.n_node_samples[j]
+        np.testing.assert_allclose(a.value[i], b.value[j], rtol=1e-12, atol=atol)
+        np.testing.assert_allclose(a.impurity[i], b.impurity[j], rtol=1e-9, atol=1e-9 * b.impurity.max())
+        if a.children_left[i] == -1 or b.children_left[j] == -1:
+            assert a.children_left[i] == b.children_left[j] == -1, f"node {i}: leaf in one tree only"
+            continue
+        if (a.feature[i], a.threshold[i]) != (b.feature[j], b.threshold[j]):
+            scores = []
+            for f, t in [(a.feature[i], a.threshold[i]), (b.feature[j], b.threshold[j])]:
+                left = mask & (X32[:, f] <= t)
+                right = mask & ~left
+                scores.append(impurity_sum(y[left], w[left], kind) + impurity_sum(y[right], w[right], kind))
+            assert scores[0] == pytest.approx(scores[1], rel=1e-9), f"node {i}: different split, not a tie"
+            ties += 1
+            continue
+        left = mask & (X32[:, a.feature[i]] <= a.threshold[i])
+        stack.append((a.children_left[i], b.children_left[j], left))
+        stack.append((a.children_right[i], b.children_right[j], mask & ~left))
+    if ties == 0:
+        assert a.node_count == b.node_count
+        for name in STRUCTURE:
+            np.testing.assert_array_equal(getattr(a, name), getattr(b, name), err_msg=name)
+        np.testing.assert_allclose(a.weighted_n_node_samples, b.weighted_n_node_samples, rtol=1e-12)
+        np.testing.assert_allclose(ours.feature_importances_, ref.feature_importances_, atol=1e-12)
+        np.testing.assert_array_equal(ours.apply(X), ref.apply(X))
+        assert ours.get_depth() == ref.get_depth() and ours.get_n_leaves() == ref.get_n_leaves()
+    return ties
 
 
 @pytest.fixture(scope="module")
@@ -64,9 +104,9 @@ def test_classifier_matches(clf_data, weights, criterion, params, weighted):
     sw = weights if weighted else None
     ours = kanok.DecisionTreeClassifier(criterion=criterion, **params).fit(X, y, sample_weight=sw)
     ref = sk.DecisionTreeClassifier(criterion=criterion, random_state=0, **params).fit(X, y, sample_weight=sw)
-    assert_same_tree(ours, ref, X)
-    np.testing.assert_allclose(ours.predict_proba(Xt), ref.predict_proba(Xt), rtol=1e-12)
-    np.testing.assert_array_equal(ours.predict(Xt), ref.predict(Xt))
+    if assert_same_tree(ours, ref, X, y, sw, criterion) == 0:
+        np.testing.assert_allclose(ours.predict_proba(Xt), ref.predict_proba(Xt), rtol=1e-12)
+        np.testing.assert_array_equal(ours.predict(Xt), ref.predict(Xt))
 
 
 def test_classifier_min_samples_leaf(clf_data, weights):
@@ -74,7 +114,7 @@ def test_classifier_min_samples_leaf(clf_data, weights):
     params = {"max_depth": 5, "min_samples_leaf": 15}
     ours = kanok.DecisionTreeClassifier(**params).fit(X, y, sample_weight=weights)
     ref = sk.DecisionTreeClassifier(random_state=0, **params).fit(X, y, sample_weight=weights)
-    assert_same_tree(ours, ref, X)
+    assert_same_tree(ours, ref, X, y, weights, "gini")
 
 
 def test_full_depth_classifier(clf_data):
@@ -109,9 +149,9 @@ def test_regressor_matches(reg_data, params):
     X, Xt, y, _ = reg_data
     ours = kanok.DecisionTreeRegressor(**params).fit(X, y)
     ref = sk.DecisionTreeRegressor(random_state=0, **params).fit(X, y)
-    assert_same_tree(ours, ref, X, atol=1e-9)
-    np.testing.assert_allclose(ours.predict(Xt), ref.predict(Xt), rtol=1e-12, atol=1e-9)
-    assert ours.score(Xt, ref.predict(Xt)) == pytest.approx(1.0)
+    if assert_same_tree(ours, ref, X, y, atol=1e-9) == 0:
+        np.testing.assert_allclose(ours.predict(Xt), ref.predict(Xt), rtol=1e-12, atol=1e-9)
+        assert ours.score(Xt, ref.predict(Xt)) == pytest.approx(1.0)
 
 
 def test_regressor_weighted(reg_data, weights):
@@ -119,10 +159,9 @@ def test_regressor_weighted(reg_data, weights):
     params = {"max_depth": 8, "min_samples_leaf": 8}
     ours = kanok.DecisionTreeRegressor(**params).fit(X, y, sample_weight=weights)
     ref = sk.DecisionTreeRegressor(random_state=0, **params).fit(X, y, sample_weight=weights)
-    assert_same_tree(ours, ref, X, atol=1e-9)
-    assert ours.score(Xt, yt, sample_weight=np.arange(len(yt))) == pytest.approx(
-        ref.score(Xt, yt, sample_weight=np.arange(len(yt))), abs=1e-12
-    )
+    if assert_same_tree(ours, ref, X, y, weights, atol=1e-9) == 0:
+        sw = np.arange(len(yt))
+        assert ours.score(Xt, yt, sample_weight=sw) == pytest.approx(ref.score(Xt, yt, sample_weight=sw), abs=1e-12)
 
 
 def test_full_depth_regressor_and_fractions(reg_data):
@@ -137,6 +176,7 @@ def test_full_depth_regressor_and_fractions(reg_data):
         kanok.DecisionTreeRegressor(**params).fit(X, y),
         sk.DecisionTreeRegressor(random_state=0, **params).fit(X, y),
         X,
+        y,
         atol=1e-9,
     )
 
