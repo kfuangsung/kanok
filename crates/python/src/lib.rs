@@ -15,6 +15,7 @@ mod cluster;
 mod decomposition;
 mod ensemble;
 mod linear_model;
+mod random_projection;
 mod tree;
 
 fn value_error(err: KanokError) -> PyErr {
@@ -312,6 +313,11 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<cluster::PyKMeansModel>()?;
     m.add_function(wrap_pyfunction!(cluster::kmeans_fit, m)?)?;
     m.add_function(wrap_pyfunction!(decomposition::pca_fit, m)?)?;
+    m.add_class::<random_projection::PyRandomProjection>()?;
+    m.add_function(wrap_pyfunction!(
+        random_projection::random_projection_fit,
+        m
+    )?)?;
     m.add_class::<tree::PyTree>()?;
     m.add_function(wrap_pyfunction!(tree::tree_regressor_fit, m)?)?;
     m.add_function(wrap_pyfunction!(tree::tree_classifier_fit, m)?)?;

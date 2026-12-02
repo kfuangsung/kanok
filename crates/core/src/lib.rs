@@ -7,6 +7,7 @@ pub mod error;
 mod linalg;
 pub mod linear_model;
 pub mod optim;
+pub mod random_projection;
 pub mod retrieval;
 mod rng;
 pub mod tree;

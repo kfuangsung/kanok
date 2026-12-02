@@ -217,3 +217,24 @@ def pca_fit(
     n_oversamples: int = 10,
     random_state: int = 0,
 ) -> dict[str, Any]: ...
+
+# Random projections: fit function behind kanok.random_projection.
+class RandomProjection:
+    def transform(self, x: npt.ArrayLike) -> npt.NDArray[np.float64]: ...
+    def dense(self) -> npt.NDArray[np.float64]: ...
+    def csr(
+        self,
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64], npt.NDArray[np.int64], tuple[int, int]]: ...
+    @property
+    def n_components(self) -> int: ...
+    @property
+    def density(self) -> float: ...
+
+def random_projection_fit(
+    x: npt.ArrayLike,
+    sparse: bool,
+    n_components: int | None = None,
+    eps: float = 0.1,
+    density: float | None = None,
+    random_state: int = 0,
+) -> RandomProjection: ...

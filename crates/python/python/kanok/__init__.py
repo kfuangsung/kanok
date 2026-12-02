@@ -10,6 +10,7 @@ from kanok.ensemble import (
     RandomForestRegressor,
 )
 from kanok.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
+from kanok.random_projection import GaussianRandomProjection, SparseRandomProjection
 from kanok.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 __all__ = [
@@ -17,6 +18,7 @@ __all__ = [
     "CosineIndex",
     "DecisionTreeClassifier",
     "DecisionTreeRegressor",
+    "GaussianRandomProjection",
     "GradientBoostingClassifier",
     "GradientBoostingRegressor",
     "HNSW",
@@ -28,5 +30,6 @@ __all__ = [
     "RandomForestClassifier",
     "RandomForestRegressor",
     "Ridge",
+    "SparseRandomProjection",
     "__version__",
 ]
