@@ -2,6 +2,7 @@
 
 from kanok._kanok import BM25, CosineIndex, HNSW, __version__
 from kanok.cluster import KMeans
+from kanok.decomposition import PCA
 from kanok.ensemble import (
     GradientBoostingClassifier,
     GradientBoostingRegressor,
@@ -23,6 +24,7 @@ __all__ = [
     "Lasso",
     "LinearRegression",
     "LogisticRegression",
+    "PCA",
     "RandomForestClassifier",
     "RandomForestRegressor",
     "Ridge",

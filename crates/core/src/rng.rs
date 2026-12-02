@@ -58,6 +58,19 @@ impl Rng {
     pub fn next_f64(&mut self) -> f64 {
         (self.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
     }
+
+    /// Standard normal sample (Marsaglia's polar method; the second value of
+    /// each pair is discarded to keep the generator stateless beyond `s`).
+    pub fn normal(&mut self) -> f64 {
+        loop {
+            let u = 2. * self.next_f64() - 1.;
+            let v = 2. * self.next_f64() - 1.;
+            let s = u * u + v * v;
+            if s > 0. && s < 1. {
+                return u * (-2. * s.ln() / s).sqrt();
+            }
+        }
+    }
 }
 
 #[cfg(test)]

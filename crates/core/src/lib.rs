@@ -1,6 +1,7 @@
 //! kanok-core: retrieval and classic ML algorithms written from scratch in Rust.
 
 pub mod cluster;
+pub mod decomposition;
 pub mod ensemble;
 pub mod error;
 mod linalg;
