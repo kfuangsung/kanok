@@ -16,6 +16,7 @@ mod decomposition;
 mod ensemble;
 mod linear_model;
 mod random_projection;
+mod svm;
 mod tree;
 
 fn value_error(err: KanokError) -> PyErr {
@@ -318,6 +319,8 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
         random_projection::random_projection_fit,
         m
     )?)?;
+    m.add_class::<svm::PySvcModel>()?;
+    m.add_function(wrap_pyfunction!(svm::svc_fit, m)?)?;
     m.add_class::<tree::PyTree>()?;
     m.add_function(wrap_pyfunction!(tree::tree_regressor_fit, m)?)?;
     m.add_function(wrap_pyfunction!(tree::tree_classifier_fit, m)?)?;
