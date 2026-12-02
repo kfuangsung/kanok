@@ -1,6 +1,6 @@
 [package]
 name = "kanok-core"
-description = "Retrieval and classic ML algorithms (BM25, cosine top-k, HNSW, linear models, decision trees, random forests, gradient boosting, k-means, PCA), written from scratch in Rust"
+description = "Retrieval and classic ML algorithms (BM25, cosine top-k, HNSW, linear models, decision trees, random forests, gradient boosting, SVM, k-means, PCA), written from scratch in Rust"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -36,4 +36,8 @@ harness = false
 
 [[bench]]
 name = "unsupervised"
+harness = false
+
+[[bench]]
+name = "svm"
 harness = false
