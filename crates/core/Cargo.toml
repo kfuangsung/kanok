@@ -1,7 +1,11 @@
 [package]
 name = "kanok-core"
-version = "0.1.0"
-edition = "2024"
-license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
+rayon = "1.12.0"
+rustc-hash = "2.1.3"
