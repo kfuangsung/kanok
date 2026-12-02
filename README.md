@@ -226,9 +226,9 @@ Reproduce with `python crates/python/bench/bench_vs_python.py`; Rust-only number
 | GradientBoostingClassifier(100) fit, 20,000 x 20 (accuracy 0.930 vs 0.959) | HistGradientBoosting (different algorithm): 240.8 ms | 960.4 ms | 0.3x |
 | KMeans k=8 fit, 100,000 x 50 (inertia ratio 0.980) | scikit-learn: 163.7 ms | 59.0 ms | 2.8x |
 | KMeans k=100 fit, 100,000 x 50 (inertia ratio 1.000) | scikit-learn: 1,215.7 ms | 1,007.2 ms | 1.2x |
-| PCA covariance_eigh fit, 100,000 x 200, 20 components (max component diff 1e-14) | scikit-learn: 64.9 ms | 53.6 ms | 1.2x |
-| PCA full fit, 100,000 x 200, 20 components (max component diff 3e-14) | scikit-learn: 820.8 ms | 504.6 ms | 1.6x |
-| PCA randomized fit, 100,000 x 200, 20 components (max component error 7e-03 vs 4e-03) | scikit-learn: 1,576.4 ms | 405.2 ms | 3.9x |
+| PCA covariance_eigh fit, 100,000 x 200, 20 components (max component diff 1e-14) | scikit-learn: 48 ms | 69 ms | 0.7x |
+| PCA full fit, 100,000 x 200, 20 components (max component diff 3e-14) | scikit-learn: 774 ms | 510 ms | 1.5x |
+| PCA randomized fit, 100,000 x 200, 20 components (max component error 7e-03 vs 4e-03) | scikit-learn: 891 ms | 418 ms | 2.1x |
 | GaussianRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 30.8 ms | 24.7 ms | 1.2x |
 | SparseRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 157.4 ms | 12.7 ms | 12.4x |
 
@@ -239,7 +239,7 @@ plus noise, unit length) compressed to 256-d, then exact cosine top-10 for 1000 
 | Compression | Fit time | Recall@10 | 1000 cosine queries | Index size |
 |---|---|---|---|---|
 | none (1024-d) | - | 1.000 | 166.7 ms | 195 MiB |
-| PCA (256-d) | 3,409.4 ms (scikit-learn: 2,372.2 ms) | 0.981 | 60.2 ms | 49 MiB |
+| PCA (256-d) | 3,511 ms (scikit-learn: 2,595 ms) | 0.981 | 60.2 ms | 49 MiB |
 | GaussianRandomProjection (256-d) | 46.1 ms | 0.544 | 59.3 ms | 49 MiB |
 | SparseRandomProjection (256-d) | 43.9 ms | 0.544 | 58.5 ms | 49 MiB |
 
@@ -259,22 +259,27 @@ Notes:
 - **Trees** search each node's split over all features in parallel when the node is large;
   scikit-learn's tree code is single-threaded. Forests grow whole trees in parallel, so the fair
   comparison is scikit-learn with `n_jobs=-1` (its default, `n_jobs=None`, uses one core).
-  Gradient boosting stages are sequential in both; kanok's speed-up comes from the parallel split
-  search. Forest scores differ slightly because the random draws differ.
+  Gradient boosting stages are sequential in both; kanok's classifier takes 3.6 s on one thread
+  (2.1x scikit-learn's speed) and 1.2 s with the parallel split search. Forest
+  scores differ slightly because the random draws differ.
 - **HistGradientBoosting** bins features into 255 buckets and is a different, faster algorithm
   (LightGBM-style); it is listed for perspective, not as a like-for-like comparison. kanok
   implements the classic exact-split algorithm (`GradientBoostingClassifier`).
 - **KMeans** times include k-means++ seeding; the inertia ratio is kanok's over scikit-learn's
   (below 1 means kanok found a slightly better local minimum from its different random start).
-  With k=100 both spend most of the time in the same distance computations.
-- **PCA randomized**: both libraries are approximate here (the spectrum decays slowly), so the
-  row shows each one's largest component error against the exact solution.
-- **Embedding compression** shows the size–recall trade-off. PCA learns the data's
-  subspace and keeps 98% of the top-10 neighbors at a quarter of the size and 2.8x faster search;
-  random projections are almost free to fit but data-oblivious, so at 256-d they keep about half
-  (they shine when the target dimension is large relative to log n, or the data has no low-rank
-  structure). kanok's PCA fit is slower than scikit-learn's on this float32 data: kanok computes in
-  float64, scikit-learn stays in float32.
+  With k=100, seeding plus one iteration is about a quarter of kanok's time; the rest is Lloyd
+  iterations.
+- **PCA** rows are the best of 9 runs, alternating between the two libraries. `covariance_eigh`
+  is the least stable: run separately instead of alternating, kanok measured 1.2x, so read it as
+  0.7–1.2x. The randomized solver is approximate in both libraries (the spectrum decays slowly),
+  so its row shows each one's largest component error against the exact solution for one seed.
+  Over 20 seeds the median error is 7.5e-03 for both; the worst was 6e-02 (kanok) and 2e-02
+  (scikit-learn).
+- **Embedding compression** shows the size–recall trade-off on data built to have low-dimensional
+  structure, which favors PCA: it keeps 98% of the top-10 neighbors at a quarter of the size, with
+  2.8x faster search. Random projections fit in under 50 ms but keep 54% at 256-d (65% at 512-d).
+  kanok's PCA fit is slower than scikit-learn's on this float32 data because kanok computes in
+  float64: given float64 input, scikit-learn takes 4.2 s and kanok 3.4 s (best of 4).
 
 ## Development
 
