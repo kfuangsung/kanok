@@ -6,8 +6,9 @@
 Fast retrieval and classic ML algorithms, written from scratch in Rust, with Python bindings.
 
 **Status:** Phase A (retrieval) is done: BM25 keyword search, exact top-k cosine search and an
-HNSW approximate nearest-neighbor index. Phase B (classic ML) has started with linear models:
-least squares, Ridge, Lasso and logistic regression. Trees, boosting, SVM and GPU versions come later.
+HNSW approximate nearest-neighbor index. Phase B (classic ML) has linear models (least squares,
+Ridge, Lasso, logistic regression) and tree models (decision trees, random forests, gradient
+boosting). SVM, Gaussian processes and GPU versions come later.
 
 | Package | What it is |
 |---|---|
@@ -83,6 +84,28 @@ clf.predict_proba(X_test)                  # (n, 2), columns in clf.classes_ ord
 
 Inputs are cast to `float64`. Iterative solvers that hit `max_iter` emit a `ConvergenceWarning`.
 
+### Trees and ensembles
+
+scikit-learn's algorithms, parameter names and defaults; classifiers take any labels and any
+number of classes. All accept `sample_weight`.
+
+```python
+from kanok import (DecisionTreeClassifier, RandomForestRegressor,
+                   GradientBoostingClassifier)
+
+tree = DecisionTreeClassifier(max_depth=5, min_samples_leaf=10).fit(X, labels)
+tree.predict_proba(X_test); tree.feature_importances_
+tree.tree_.feature, tree.tree_.threshold     # node arrays named like scikit-learn's tree_
+
+forest = RandomForestRegressor(n_estimators=200, random_state=0).fit(X, y)   # trees in parallel
+gb = GradientBoostingClassifier(learning_rate=0.1, max_depth=3).fit(X, labels)
+gb.decision_function(X_test); gb.train_score_
+```
+
+Features are cast to `float32` (as scikit-learn does for trees); NaN is rejected for now.
+`random_state=None` draws a seed from NumPy's global RNG. Forests use all cores (limit with
+`RAYON_NUM_THREADS`).
+
 ## Rust
 
 ```rust
@@ -103,6 +126,16 @@ use kanok_core::linear_model::{Lasso, LogisticRegression};
 let model = Lasso::new().alpha(0.1).fit(x.view(), y.view())?;  // ndarray f64 views
 let y_hat = model.predict(x_test.view())?;
 let clf = LogisticRegression::new().c(1.0).fit(x.view(), labels01.view())?;
+
+use kanok_core::ensemble::RandomForestClassifier;
+use kanok_core::tree::{DecisionTreeRegressor, MaxFeatures};
+
+let tree = DecisionTreeRegressor::new().max_depth(Some(6)).fit(x32.view(), y.view())?; // f32 X
+let forest = RandomForestClassifier::new()
+    .n_estimators(200)
+    .max_features(MaxFeatures::Sqrt)
+    .fit(x32.view(), classes.view())?;                   // labels 0..K as u32
+let proba = forest.predict(x32_test.view())?;            // (n, K)
 ```
 
 ## How results are checked
@@ -116,9 +149,17 @@ let clf = LogisticRegression::new().c(1.0).fit(x.view(), labels01.view())?;
 | Lasso | scikit-learn, same `alpha`/`tol` | coefficients within 1e-8, same zero pattern; same iteration count at default `tol` |
 | LogisticRegression | scikit-learn (L-BFGS) at `tol=1e-10` | coefficients and probabilities within 1e-6, same predictions |
 | Gradient-descent solvers | the direct solvers above | within 1e-5 to 1e-6 |
+| Decision trees | scikit-learn, every criterion, with/without `sample_weight` | node by node: same features, thresholds, children, sample counts; values and importances within 1e-12 |
+| Random forests | scikit-learn | without bootstrap or feature sampling: equal to 1e-12; otherwise held-out score within 0.02 (mean of 3 seeds), importances within 0.02 |
+| Gradient boosting | scikit-learn (regression, binary and 3-class) | predictions, probabilities, `decision_function` and `train_score_` within 1e-8 (observed ~1e-14) |
 
 `rank_bm25.BM25Okapi` uses a different IDF (with an epsilon floor), so it appears only in the
 speed benchmark.
+
+Tree tests have one known source of difference: when two splits of a node are exactly as good,
+scikit-learn keeps the first in a random feature order and kanok the lowest feature index. Ties
+are common in small nodes, so the tests compare the trees node by node and require any differing
+split to be a genuine tie; the exact tests use settings without ties.
 
 ## Benchmarks
 
@@ -143,6 +184,15 @@ Reproduce with `python crates/python/bench/bench_vs_python.py`; Rust-only number
 | Ridge fit, 100,000 x 100 (max coef diff 1.6e-12) | scikit-learn: 58.4 ms | 41.3 ms | 1.4x |
 | Lasso alpha=1 fit, 100,000 x 100 (max coef diff 1.4e-14) | scikit-learn: 54.7 ms | 51.5 ms | 1.1x |
 | LogisticRegression fit, 100,000 x 100 (max coef diff 1.0e-04) | scikit-learn: 673.2 ms | 311.1 ms | 2.2x |
+| DecisionTreeRegressor fit, 100,000 x 20 (R² 0.795 vs 0.792) | scikit-learn: 1,190.8 ms | 609.4 ms | 2.0x |
+| DecisionTreeClassifier fit, 100,000 x 20 (accuracy 0.922 vs 0.925) | scikit-learn: 1,620.9 ms | 474.6 ms | 3.4x |
+| RandomForestRegressor(100) fit, 20,000 x 20 (R² 0.886 vs 0.884) | scikit-learn n_jobs=-1: 1,185.8 ms | 776.4 ms | 1.5x |
+| RandomForestRegressor(100) fit, 20,000 x 20 (R² 0.886 vs 0.884) | scikit-learn n_jobs=1: 10.6 s | 768.9 ms | 13.8x |
+| RandomForestClassifier(100) fit, 20,000 x 20 (accuracy 0.957 vs 0.960) | scikit-learn n_jobs=-1: 343.6 ms | 169.6 ms | 2.0x |
+| RandomForestClassifier(100) fit, 20,000 x 20 (accuracy 0.957 vs 0.960) | scikit-learn n_jobs=1: 2,985.2 ms | 166.9 ms | 17.9x |
+| GradientBoostingRegressor(100) fit, 20,000 x 20 (R² 0.946 vs 0.946) | scikit-learn: 5,392.7 ms | 911.9 ms | 5.9x |
+| GradientBoostingClassifier(100) fit, 20,000 x 20 (accuracy 0.930 vs 0.930) | scikit-learn: 5,461.2 ms | 943.9 ms | 5.8x |
+| GradientBoostingClassifier(100) fit, 20,000 x 20 (accuracy 0.930 vs 0.959) | HistGradientBoosting (different algorithm): 240.8 ms | 960.4 ms | 0.3x |
 
 Notes:
 
@@ -157,6 +207,14 @@ Notes:
   by Cholesky. The LogisticRegression coefficient difference (1e-4) is scikit-learn's L-BFGS
   stopping at its default `tol`; at tight tolerance the two agree to 1e-6. scikit-learn's
   LinearRegression time varies most between runs (270–450 ms here), so read that row as 1.4–2.2x.
+- **Trees** search each node's split over all features in parallel when the node is large;
+  scikit-learn's tree code is single-threaded. Forests grow whole trees in parallel, so the fair
+  comparison is scikit-learn with `n_jobs=-1` (its default, `n_jobs=None`, uses one core).
+  Gradient boosting stages are sequential in both; kanok's speed-up comes from the parallel split
+  search. Forest scores differ slightly because the random draws differ.
+- **HistGradientBoosting** bins features into 255 buckets and is a different, faster algorithm
+  (LightGBM-style); it is listed for perspective, not as a like-for-like comparison. kanok
+  implements the classic exact-split algorithm (`GradientBoostingClassifier`).
 
 ## Development
 

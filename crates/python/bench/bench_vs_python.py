@@ -164,6 +164,56 @@ def bench_linear_models(n: int, d: int) -> None:
         row(f"{name} fit, {n:,} x {d} (max coef diff {diff:.1e})", "scikit-learn", t_ref, t_ours)
 
 
+def bench_trees(n_tree: int, n_ensemble: int, d: int) -> None:
+    """Trees and tree ensembles vs scikit-learn: fit time and held-out score."""
+    try:
+        import warnings
+
+        from sklearn import ensemble as ske
+        from sklearn import tree as skt
+        from sklearn.datasets import make_classification, make_regression
+        from sklearn.model_selection import train_test_split
+    except ImportError:
+        print("scikit-learn not installed: skipping trees", file=sys.stderr)
+        return
+    warnings.simplefilter("ignore", FutureWarning)
+
+    def data(n, classify):
+        make = make_classification if classify else make_regression
+        kw = {"n_informative": d // 2} if classify else {"n_informative": d // 2, "noise": 5.0}
+        X, y = make(n_samples=n, n_features=d, random_state=0, **kw)
+        return train_test_split(X.astype(np.float32), y, random_state=0)
+
+    def case(name, ours, ref, n, classify, repeat=3, baseline="scikit-learn"):
+        X, Xt, y, yt = data(n, classify)
+        t_ref = timeit(lambda: ref.fit(X, y), repeat)
+        t_ours = timeit(lambda: ours.fit(X, y), repeat)
+        metric = "accuracy" if classify else "R²"
+        detail = f"{metric} {ours.score(Xt, yt):.3f} vs {ref.score(Xt, yt):.3f}"
+        row(f"{name} fit, {n:,} x {d} ({detail})", baseline, t_ref, t_ours)
+
+    case("DecisionTreeRegressor", kanok.DecisionTreeRegressor(), skt.DecisionTreeRegressor(random_state=0), n_tree, False)
+    case("DecisionTreeClassifier", kanok.DecisionTreeClassifier(), skt.DecisionTreeClassifier(random_state=0), n_tree, True)
+    for name, ours, ref, classify in [
+        ("RandomForestRegressor(100)", kanok.RandomForestRegressor(random_state=0), ske.RandomForestRegressor, False),
+        ("RandomForestClassifier(100)", kanok.RandomForestClassifier(random_state=0), ske.RandomForestClassifier, True),
+    ]:
+        case(name, ours, ref(random_state=0, n_jobs=-1), n_ensemble, classify, 1, "scikit-learn n_jobs=-1")
+        case(name, ours, ref(random_state=0), n_ensemble, classify, 1, "scikit-learn n_jobs=1")
+    case("GradientBoostingRegressor(100)", kanok.GradientBoostingRegressor(), ske.GradientBoostingRegressor(random_state=0), n_ensemble, False, 1)
+    case("GradientBoostingClassifier(100)", kanok.GradientBoostingClassifier(), ske.GradientBoostingClassifier(random_state=0), n_ensemble, True, 1)
+    # A different, histogram-based algorithm: shown for reference, not a like-for-like comparison.
+    case(
+        "GradientBoostingClassifier(100)",
+        kanok.GradientBoostingClassifier(),
+        ske.HistGradientBoostingClassifier(max_iter=100, early_stopping=False, random_state=0),
+        n_ensemble,
+        True,
+        1,
+        "HistGradientBoosting (different algorithm)",
+    )
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--quick", action="store_true", help="smaller sizes")
@@ -173,6 +223,7 @@ def main() -> None:
     bench_cosine(100_000 // s, 384, 100)
     bench_hnsw(50_000 // s, 128, 1000)
     bench_linear_models(100_000 // s, 100)
+    bench_trees(100_000 // s, 20_000 // s, 20)
 
     print("| Task | Baseline | kanok | Speed-up |")
     print("|---|---|---|---|")
