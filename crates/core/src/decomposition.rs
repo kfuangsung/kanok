@@ -21,7 +21,7 @@ use faer::{Mat, MatRef, Side};
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 
 use crate::KanokError;
-use crate::linalg::{as_faer, gram, qr_r, standard, thin_q, to_array2};
+use crate::linalg::{as_faer, gram, orthonormalize, qr_r, standard, to_array2};
 use crate::rng::Rng;
 use crate::validate::check_features;
 
@@ -269,16 +269,16 @@ impl Pca {
             NComponents::Count(k) => k,
             _ => n.min(d),
         };
-        let centered = standard((&x - mean).view()).into_owned();
-        // Work on the tall orientation: transpose when there are more features.
+        // M is the centered data in the tall orientation (transposed when there
+        // are more features than samples), built in one pass as a column-major
+        // faer matrix: faer's products are much faster on that layout.
         let transpose = n < d;
-        let m_arr = if transpose {
-            centered.t().as_standard_layout().into_owned()
+        let m_owned = if transpose {
+            Mat::from_fn(d, n, |j, i| x[[i, j]] - mean[j])
         } else {
-            centered.clone()
+            Mat::from_fn(n, d, |i, j| x[[i, j]] - mean[j])
         };
-        let m_cow = standard(m_arr.view());
-        let m = as_faer(&m_cow);
+        let m = m_owned.as_ref();
         let (rows, cols) = m.shape();
         let l = (k + self.n_oversamples).min(rows.min(cols));
         let n_iter = self
@@ -294,11 +294,11 @@ impl Pca {
         let g = Mat::from_fn(cols, l, |_, _| rng.normal());
         let mut q = m * &g;
         for _ in 0..n_iter {
-            q = thin_q(q.as_ref());
-            let z = thin_q((m.transpose() * &q).as_ref());
+            q = orthonormalize(q.as_ref());
+            let z = orthonormalize((m.transpose() * &q).as_ref());
             q = m * &z;
         }
-        let q = thin_q(q.as_ref());
+        let q = orthonormalize(q.as_ref());
         // Project and decompose the small l × cols matrix.
         let b = q.transpose() * m;
         let svd = b
@@ -314,7 +314,7 @@ impl Pca {
         };
         flip_signs(&mut vt);
         let variance = s.mapv(|v| v * v / (n as f64 - 1.));
-        let total = centered.iter().map(|v| v * v).sum::<f64>() / (n as f64 - 1.);
+        let total = m.squared_norm_l2() / (n as f64 - 1.);
         let noise_variance = if k < n.min(d) {
             (total - variance.sum()) / (n.min(d) - k) as f64
         } else {

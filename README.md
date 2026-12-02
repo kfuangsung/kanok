@@ -7,8 +7,9 @@ Fast retrieval and classic ML algorithms, written from scratch in Rust, with Pyt
 
 **Status:** Phase A (retrieval) is done: BM25 keyword search, exact top-k cosine search and an
 HNSW approximate nearest-neighbor index. Phase B (classic ML) has linear models (least squares,
-Ridge, Lasso, logistic regression) and tree models (decision trees, random forests, gradient
-boosting). SVM, Gaussian processes and GPU versions come later.
+Ridge, Lasso, logistic regression), tree models (decision trees, random forests, gradient
+boosting) and unsupervised models (k-means, PCA, random projections). UMAP, SVM, Gaussian
+processes and GPU versions come later.
 
 | Package | What it is |
 |---|---|
@@ -106,6 +107,26 @@ Features are cast to `float32` (as scikit-learn does for trees); NaN is rejected
 `random_state=None` draws a seed from NumPy's global RNG. Forests use all cores (limit with
 `RAYON_NUM_THREADS`).
 
+### Clustering and dimensionality reduction
+
+```python
+from kanok import KMeans, PCA, GaussianRandomProjection, SparseRandomProjection
+
+km = KMeans(n_clusters=8, random_state=0).fit(X)      # k-means++ start, Lloyd iterations
+km.labels_, km.cluster_centers_, km.inertia_
+km.predict(X_new); km.transform(X_new)               # nearest center; distances to centers
+
+pca = PCA(n_components=0.95).fit(X)                  # enough components for 95% of variance
+Z = pca.transform(X); pca.explained_variance_ratio_
+PCA(50, svd_solver="randomized").fit(X)               # or "full", "covariance_eigh", "auto"
+
+rp = SparseRandomProjection(n_components="auto", eps=0.2).fit(X)   # Johnson–Lindenstrauss size
+Z = rp.transform(X)
+```
+
+All three work in scikit-learn pipelines (`fit_transform`, `get_feature_names_out`).
+Inputs are cast to `float64`.
+
 ## Rust
 
 ```rust
@@ -136,6 +157,13 @@ let forest = RandomForestClassifier::new()
     .max_features(MaxFeatures::Sqrt)
     .fit(x32.view(), classes.view())?;                   // labels 0..K as u32
 let proba = forest.predict(x32_test.view())?;            // (n, K)
+
+use kanok_core::cluster::KMeans;
+use kanok_core::decomposition::{NComponents, Pca};
+
+let km = KMeans::new(8).random_state(0).fit(x.view())?;   // km.labels, km.centers
+let pca = Pca::new(NComponents::Count(50)).fit(x.view())?;
+let z = pca.transform(x.view())?;
 ```
 
 ## How results are checked
@@ -152,6 +180,9 @@ let proba = forest.predict(x32_test.view())?;            // (n, K)
 | Decision trees | scikit-learn, every criterion, with/without `sample_weight` | node by node: same features, thresholds, children, sample counts; values and importances within 1e-12 |
 | Random forests | scikit-learn | without bootstrap or feature sampling: equal to 1e-12; otherwise held-out score within 0.02 (mean of 3 seeds), importances within 0.02 |
 | Gradient boosting | scikit-learn (regression, binary and 3-class) | predictions, probabilities, `decision_function` and `train_score_` within 1e-8 (observed ~1e-14) |
+| KMeans | scikit-learn, same starting centers (incl. weights, an empty cluster) | same labels and `n_iter_`, centers within 1e-10 (observed ~1e-15); k-means++ / random: best of 10 within 1% inertia |
+| PCA | scikit-learn's same solver (`full`, `covariance_eigh`), tall / wide / square | same signs; components within 1e-8 (observed ~1e-15), variances within 1e-8; `randomized` within 1e-6 of the exact answer on a decaying spectrum |
+| Random projections | scikit-learn | same Johnson–Lindenstrauss size; entry distributions and density; >99% of distances within (1 ± ε) |
 
 `rank_bm25.BM25Okapi` uses a different IDF (with an epsilon floor), so it appears only in the
 speed benchmark.
@@ -193,6 +224,24 @@ Reproduce with `python crates/python/bench/bench_vs_python.py`; Rust-only number
 | GradientBoostingRegressor(100) fit, 20,000 x 20 (R² 0.946 vs 0.946) | scikit-learn: 5,392.7 ms | 911.9 ms | 5.9x |
 | GradientBoostingClassifier(100) fit, 20,000 x 20 (accuracy 0.930 vs 0.930) | scikit-learn: 5,461.2 ms | 943.9 ms | 5.8x |
 | GradientBoostingClassifier(100) fit, 20,000 x 20 (accuracy 0.930 vs 0.959) | HistGradientBoosting (different algorithm): 240.8 ms | 960.4 ms | 0.3x |
+| KMeans k=8 fit, 100,000 x 50 (inertia ratio 0.980) | scikit-learn: 163.7 ms | 59.0 ms | 2.8x |
+| KMeans k=100 fit, 100,000 x 50 (inertia ratio 1.000) | scikit-learn: 1,215.7 ms | 1,007.2 ms | 1.2x |
+| PCA covariance_eigh fit, 100,000 x 200, 20 components (max component diff 1e-14) | scikit-learn: 64.9 ms | 53.6 ms | 1.2x |
+| PCA full fit, 100,000 x 200, 20 components (max component diff 3e-14) | scikit-learn: 820.8 ms | 504.6 ms | 1.6x |
+| PCA randomized fit, 100,000 x 200, 20 components (max component error 7e-03 vs 4e-03) | scikit-learn: 1,576.4 ms | 405.2 ms | 3.9x |
+| GaussianRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 30.8 ms | 24.7 ms | 1.2x |
+| SparseRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 157.4 ms | 12.7 ms | 12.4x |
+
+**Embedding compression**: 50,000 synthetic 1024-d embeddings (200 clusters in a 96-d subspace
+plus noise, unit length) compressed to 256-d, then exact cosine top-10 for 1000 queries with
+`CosineIndex`. Recall@10 is against the same search on the uncompressed vectors.
+
+| Compression | Fit time | Recall@10 | 1000 cosine queries | Index size |
+|---|---|---|---|---|
+| none (1024-d) | - | 1.000 | 166.7 ms | 195 MiB |
+| PCA (256-d) | 3,409.4 ms (scikit-learn: 2,372.2 ms) | 0.981 | 60.2 ms | 49 MiB |
+| GaussianRandomProjection (256-d) | 46.1 ms | 0.544 | 59.3 ms | 49 MiB |
+| SparseRandomProjection (256-d) | 43.9 ms | 0.544 | 58.5 ms | 49 MiB |
 
 Notes:
 
@@ -215,6 +264,17 @@ Notes:
 - **HistGradientBoosting** bins features into 255 buckets and is a different, faster algorithm
   (LightGBM-style); it is listed for perspective, not as a like-for-like comparison. kanok
   implements the classic exact-split algorithm (`GradientBoostingClassifier`).
+- **KMeans** times include k-means++ seeding; the inertia ratio is kanok's over scikit-learn's
+  (below 1 means kanok found a slightly better local minimum from its different random start).
+  With k=100 both spend most of the time in the same distance computations.
+- **PCA randomized**: both libraries are approximate here (the spectrum decays slowly), so the
+  row shows each one's largest component error against the exact solution.
+- **Embedding compression** shows the size–recall trade-off. PCA learns the data's
+  subspace and keeps 98% of the top-10 neighbors at a quarter of the size and 2.8x faster search;
+  random projections are almost free to fit but data-oblivious, so at 256-d they keep about half
+  (they shine when the target dimension is large relative to log n, or the data has no low-rank
+  structure). kanok's PCA fit is slower than scikit-learn's on this float32 data: kanok computes in
+  float64, scikit-learn stays in float32.
 
 ## Development
 

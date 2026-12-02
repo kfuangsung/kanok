@@ -177,6 +177,36 @@ pub(crate) fn thin_q(a: MatRef<'_, f64>) -> Mat<f64> {
     q
 }
 
+/// An orthonormal basis of the columns of a tall, full-rank `a`.
+///
+/// Narrow matrices (under 64 columns) use the single-threaded Householder
+/// [`thin_q`]. Wider ones use CholeskyQR2 (`R = chol(aᵀa)`, `Q = a R⁻¹`,
+/// done twice to restore orthogonality): all large matrix products, so it
+/// runs in parallel. In randomized PCA it was faster than Householder for a
+/// few hundred columns but slower for ~30. Falls back to Householder if a
+/// Cholesky factorization fails (numerically rank-deficient `a`).
+pub(crate) fn orthonormalize(a: MatRef<'_, f64>) -> Mat<f64> {
+    fn chol_qr(a: MatRef<'_, f64>) -> Option<Mat<f64>> {
+        let g = a.transpose() * a;
+        let llt = g.llt(Side::Lower).ok()?;
+        // Q = a·L⁻ᵀ, i.e. Qᵀ = L⁻¹·aᵀ.
+        let mut qt = a.transpose().to_owned();
+        faer::linalg::triangular_solve::solve_lower_triangular_in_place(
+            llt.L(),
+            qt.as_mut(),
+            faer::get_global_parallelism(),
+        );
+        Some(qt.transpose().to_owned())
+    }
+    if a.ncols() < 64 {
+        return thin_q(a);
+    }
+    chol_qr(a)
+        .and_then(|q| chol_qr(q.as_ref()))
+        .filter(|q| q.as_ref().norm_max().is_finite())
+        .unwrap_or_else(|| thin_q(a))
+}
+
 /// A Householder QR of a tall matrix, computed single-threaded.
 struct HouseholderQr {
     /// Householder vectors below the diagonal, unit diagonal, zeros above.

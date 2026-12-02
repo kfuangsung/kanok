@@ -214,6 +214,93 @@ def bench_trees(n_tree: int, n_ensemble: int, d: int) -> None:
     )
 
 
+def bench_unsupervised(s: int) -> None:
+    """k-means, PCA and random projections vs scikit-learn."""
+    try:
+        from sklearn import random_projection as skrp
+        from sklearn.cluster import KMeans as SKKMeans
+        from sklearn.datasets import make_blobs
+        from sklearn.decomposition import PCA as SKPCA
+    except ImportError:
+        print("scikit-learn not installed: skipping unsupervised", file=sys.stderr)
+        return
+    n = 100_000 // s
+    X, _ = make_blobs(n_samples=n, centers=20, n_features=50, cluster_std=5.0, random_state=0)
+    for k in (8, 100):
+        ours, ref = kanok.KMeans(k, random_state=0), SKKMeans(k, random_state=0)
+        t_ref, t_ours = timeit(lambda: ref.fit(X), 3), timeit(lambda: ours.fit(X), 3)
+        ratio = ours.inertia_ / ref.inertia_
+        row(f"KMeans k={k} fit, {n:,} x 50 (inertia ratio {ratio:.3f})", "scikit-learn", t_ref, t_ours)
+
+    rng = np.random.RandomState(0)
+    Xp = (rng.randn(n, 200) * 0.97 ** np.arange(200)) @ rng.randn(200, 200)
+    exact = SKPCA(20, svd_solver="full").fit(Xp).components_
+    for solver in ("covariance_eigh", "full", "randomized"):
+        ours = kanok.PCA(20, svd_solver=solver, random_state=0)
+        ref = SKPCA(20, svd_solver=solver, random_state=0)
+        t_ref, t_ours = timeit(lambda: ref.fit(Xp), 3), timeit(lambda: ours.fit(Xp), 3)
+        # Exact solvers: against scikit-learn's same solver; randomized: both against the exact answer.
+        if solver == "randomized":
+            diff = f"max component error {np.abs(ours.components_ - exact).max():.0e} vs {np.abs(ref.components_ - exact).max():.0e}"
+        else:
+            diff = f"max component diff {np.abs(ours.components_ - ref.components_).max():.0e}"
+        row(f"PCA {solver} fit, {n:,} x 200, 20 components ({diff})", "scikit-learn", t_ref, t_ours)
+
+    Xr = rng.randn(10_000 // s, 1024)
+    for name in ("GaussianRandomProjection", "SparseRandomProjection"):
+        ours, ref = getattr(kanok, name)(256, random_state=0), getattr(skrp, name)(256, random_state=0)
+        t_ref = timeit(lambda: ref.fit_transform(Xr), 3)
+        t_ours = timeit(lambda: ours.fit_transform(Xr), 3)
+        row(f"{name} fit + transform, {len(Xr):,} x 1024 -> 256", "scikit-learn", t_ref, t_ours)
+
+
+compression_rows: list[tuple[str, ...]] = []
+
+
+def bench_compression(n: int, dim: int, k: int, n_queries: int) -> None:
+    """Embedding compression: 1024-d -> 256-d with PCA and random projections.
+
+    Synthetic "embeddings": 200 clusters in a 96-d subspace of 1024-d space plus
+    a little isotropic noise, normalized (real sentence embeddings also have
+    low intrinsic dimension). Recall@10 is against exact cosine search on the
+    uncompressed vectors.
+    """
+    rng = np.random.default_rng(0)
+    basis = np.linalg.qr(rng.standard_normal((dim, 96)))[0]
+    centers = rng.standard_normal((200, 96)) * 3
+    def sample(m):
+        z = clustered(m, 96, centers, rng).astype(np.float64)
+        e = z @ basis.T + 0.05 * rng.standard_normal((m, dim))
+        return (e / np.linalg.norm(e, axis=1, keepdims=True)).astype(np.float32)
+    corpus, queries = sample(n), sample(n_queries)
+    exact_index = kanok.CosineIndex(corpus)
+    truth, _ = exact_index.search(queries, 10)
+    t_full = timeit(lambda: exact_index.search(queries, 10))
+    compression_rows.append(
+        (f"none ({dim}-d)", "-", "1.000", fmt(t_full), f"{corpus.nbytes / 2**20:,.0f} MiB")
+    )
+    try:
+        from sklearn.decomposition import PCA as SKPCA
+
+        t_sk = timeit(lambda: SKPCA(k, random_state=0).fit(corpus), 1)
+        compression_rows.append((f"scikit-learn PCA ({k}-d), for reference", fmt(t_sk), "", "", ""))
+    except ImportError:
+        pass
+    for name, model in [
+        ("PCA", kanok.PCA(k, random_state=0)),
+        ("GaussianRandomProjection", kanok.GaussianRandomProjection(k, random_state=0)),
+        ("SparseRandomProjection", kanok.SparseRandomProjection(k, random_state=0)),
+    ]:
+        t_fit = timeit(lambda: model.fit(corpus), 1)
+        small = model.transform(corpus).astype(np.float32)
+        q = model.transform(queries).astype(np.float32)
+        index = kanok.CosineIndex(small)
+        found, _ = index.search(q, 10)
+        recall = np.mean([len(set(a) & set(b)) / 10 for a, b in zip(found, truth)])
+        t_q = timeit(lambda: index.search(q, 10))
+        compression_rows.append((f"{name} ({k}-d)", fmt(t_fit), f"{recall:.3f}", fmt(t_q), f"{small.nbytes / 2**20:,.0f} MiB"))
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--quick", action="store_true", help="smaller sizes")
@@ -224,11 +311,18 @@ def main() -> None:
     bench_hnsw(50_000 // s, 128, 1000)
     bench_linear_models(100_000 // s, 100)
     bench_trees(100_000 // s, 20_000 // s, 20)
+    bench_unsupervised(s)
+    bench_compression(50_000 // s, 1024, 256, 1000)
 
     print("| Task | Baseline | kanok | Speed-up |")
     print("|---|---|---|---|")
     for task, base, ours, speed in rows:
         print(f"| {task} | {base} | {ours.removeprefix('kanok: ')} | {speed} |")
+    if compression_rows:
+        print("\n| Compression | Fit time | Recall@10 | 1000 cosine queries | Index size |")
+        print("|---|---|---|---|---|")
+        for r in compression_rows:
+            print("| " + " | ".join(r) + " |")
 
 
 if __name__ == "__main__":
