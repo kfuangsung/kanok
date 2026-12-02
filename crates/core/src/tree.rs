@@ -27,6 +27,8 @@ use ndarray::{ArrayView1, ArrayView2};
 pub use criterion::ClassCriterion;
 pub use model::{Node, Tree};
 
+pub(crate) use model::argmax_rows;
+
 use crate::KanokError;
 use crate::validate::{Real, check_non_negative, check_sample_weight};
 use builder::{Limits, grow};
@@ -121,46 +123,48 @@ impl TreeParams {
 }
 
 /// Builder methods for the tree parameters, shared by the trees and the
-/// ensembles (any struct with a `params: TreeParams` field).
+/// ensembles: `tree_param_setters!(params)` for a struct whose `params` field
+/// is a `TreeParams` (or `forest.tree` for a nested one).
 macro_rules! tree_param_setters {
-    () => {
+    ($($field:ident).+) => {
         /// Maximum depth (`None`, the default, grows until the leaves are pure).
         pub fn max_depth(mut self, max_depth: Option<usize>) -> Self {
-            self.params.max_depth = max_depth;
+            self.$($field).+.max_depth = max_depth;
             self
         }
 
         /// Fewest samples a node needs to be split (default 2).
         pub fn min_samples_split(mut self, n: usize) -> Self {
-            self.params.min_samples_split = n;
+            self.$($field).+.min_samples_split = n;
             self
         }
 
         /// Fewest samples each leaf must keep (default 1).
         pub fn min_samples_leaf(mut self, n: usize) -> Self {
-            self.params.min_samples_leaf = n;
+            self.$($field).+.min_samples_leaf = n;
             self
         }
 
         /// How many features each split considers.
         pub fn max_features(mut self, max_features: $crate::tree::MaxFeatures) -> Self {
-            self.params.max_features = max_features;
+            self.$($field).+.max_features = max_features;
             self
         }
 
         /// Split only if the weighted impurity decrease is at least this (default 0).
         pub fn min_impurity_decrease(mut self, value: f64) -> Self {
-            self.params.min_impurity_decrease = value;
+            self.$($field).+.min_impurity_decrease = value;
             self
         }
 
         /// Seed for the random choices (default 0).
         pub fn random_state(mut self, seed: u64) -> Self {
-            self.params.random_state = seed;
+            self.$($field).+.random_state = seed;
             self
         }
     };
 }
+pub(crate) use tree_param_setters;
 
 /// Checks X and the sample weights, and returns X transposed
 /// (`features × samples`) plus one weight per sample.
@@ -208,7 +212,7 @@ impl DecisionTreeRegressor {
         Self::default()
     }
 
-    tree_param_setters!();
+    tree_param_setters!(params);
 
     pub fn fit(&self, x: ArrayView2<f32>, y: ArrayView1<f64>) -> Result<Tree, KanokError> {
         self.fit_weighted(x, y, None)
@@ -263,7 +267,7 @@ impl DecisionTreeClassifier {
         self
     }
 
-    tree_param_setters!();
+    tree_param_setters!(params);
 
     /// Fits on class labels `0..K`; `K` is the largest label plus one. The
     /// fitted tree's values are class probabilities, one column per class.

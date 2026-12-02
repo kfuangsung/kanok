@@ -102,3 +102,41 @@ def tree_classifier_fit(
     min_impurity_decrease: float = 0.0,
     random_state: int = 0,
 ) -> Tree: ...
+
+# Random forests: fit functions behind kanok.ensemble.
+class Forest:
+    def predict(self, x: npt.ArrayLike) -> npt.NDArray[np.float64]: ...
+    def feature_importances(self) -> npt.NDArray[np.float64]: ...
+    def tree(self, i: int) -> Tree: ...
+    @property
+    def n_estimators(self) -> int: ...
+
+def forest_regressor_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    sample_weight: npt.ArrayLike | None = None,
+    n_estimators: int = 100,
+    bootstrap: bool = True,
+    max_samples: int | None = None,
+    max_depth: int | None = None,
+    min_samples_split: int = 2,
+    min_samples_leaf: int = 1,
+    max_features: int | None = None,
+    min_impurity_decrease: float = 0.0,
+    random_state: int = 0,
+) -> Forest: ...
+def forest_classifier_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    sample_weight: npt.ArrayLike | None = None,
+    criterion: str = "gini",
+    n_estimators: int = 100,
+    bootstrap: bool = True,
+    max_samples: int | None = None,
+    max_depth: int | None = None,
+    min_samples_split: int = 2,
+    min_samples_leaf: int = 1,
+    max_features: int | None = None,
+    min_impurity_decrease: float = 0.0,
+    random_state: int = 0,
+) -> Forest: ...
