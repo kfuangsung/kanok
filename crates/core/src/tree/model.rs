@@ -56,6 +56,11 @@ impl Tree {
         self.values.view()
     }
 
+    /// Leaf values can be rewritten after growing (gradient boosting's line search).
+    pub(crate) fn values_mut(&mut self) -> ndarray::ArrayViewMut2<'_, f64> {
+        self.values.view_mut()
+    }
+
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
@@ -135,6 +140,14 @@ impl Tree {
     /// Each split credits its feature with the weighted impurity decrease it
     /// achieved. All zeros if the tree is a single leaf.
     pub fn feature_importances(&self) -> Array1<f64> {
+        let imp = self.raw_feature_importances();
+        let total = imp.sum();
+        if total > 0. { imp / total } else { imp }
+    }
+
+    /// The impurity decreases per feature as a fraction of the root's weight,
+    /// before normalizing to sum 1 (scikit-learn's `normalize=False`).
+    pub(crate) fn raw_feature_importances(&self) -> Array1<f64> {
         let mut imp = Array1::<f64>::zeros(self.n_features);
         for node in &self.nodes {
             if let Some((l, r)) = node.children {
@@ -144,12 +157,7 @@ impl Tree {
                     - r.weighted_n_samples * r.impurity;
             }
         }
-        imp /= self.nodes[0].weighted_n_samples;
-        let total = imp.sum();
-        if total > 0. {
-            imp /= total;
-        }
-        imp
+        imp / self.nodes[0].weighted_n_samples
     }
 }
 

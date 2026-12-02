@@ -140,3 +140,43 @@ def forest_classifier_fit(
     min_impurity_decrease: float = 0.0,
     random_state: int = 0,
 ) -> Forest: ...
+
+# Gradient boosting: fit functions behind kanok.ensemble.
+class GradientBoosting:
+    def decision_function(self, x: npt.ArrayLike) -> npt.NDArray[np.float64]: ...
+    def predict(self, x: npt.ArrayLike) -> npt.NDArray[np.float64]: ...
+    def feature_importances(self) -> npt.NDArray[np.float64]: ...
+    def tree(self, i: int, k: int) -> Tree: ...
+    @property
+    def train_score(self) -> npt.NDArray[np.float64]: ...
+    @property
+    def n_estimators(self) -> int: ...
+
+def gb_regressor_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    sample_weight: npt.ArrayLike | None = None,
+    n_estimators: int = 100,
+    learning_rate: float = 0.1,
+    subsample: float = 1.0,
+    max_depth: int | None = 3,
+    min_samples_split: int = 2,
+    min_samples_leaf: int = 1,
+    max_features: int | None = None,
+    min_impurity_decrease: float = 0.0,
+    random_state: int = 0,
+) -> GradientBoosting: ...
+def gb_classifier_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    sample_weight: npt.ArrayLike | None = None,
+    n_estimators: int = 100,
+    learning_rate: float = 0.1,
+    subsample: float = 1.0,
+    max_depth: int | None = 3,
+    min_samples_split: int = 2,
+    min_samples_leaf: int = 1,
+    max_features: int | None = None,
+    min_impurity_decrease: float = 0.0,
+    random_state: int = 0,
+) -> GradientBoosting: ...

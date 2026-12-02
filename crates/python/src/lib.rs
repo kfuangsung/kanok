@@ -313,5 +313,8 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ensemble::PyForest>()?;
     m.add_function(wrap_pyfunction!(ensemble::forest_regressor_fit, m)?)?;
     m.add_function(wrap_pyfunction!(ensemble::forest_classifier_fit, m)?)?;
+    m.add_class::<ensemble::PyGradientBoosting>()?;
+    m.add_function(wrap_pyfunction!(ensemble::gb_regressor_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(ensemble::gb_classifier_fit, m)?)?;
     Ok(())
 }
