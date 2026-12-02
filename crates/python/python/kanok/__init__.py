@@ -1,6 +1,7 @@
 """Lai Kanok: fast retrieval and classic ML algorithms, written from scratch in Rust."""
 
 from kanok._kanok import BM25, CosineIndex, HNSW, __version__
+from kanok.cluster import KMeans
 from kanok.ensemble import (
     GradientBoostingClassifier,
     GradientBoostingRegressor,
@@ -18,6 +19,7 @@ __all__ = [
     "GradientBoostingClassifier",
     "GradientBoostingRegressor",
     "HNSW",
+    "KMeans",
     "Lasso",
     "LinearRegression",
     "LogisticRegression",
