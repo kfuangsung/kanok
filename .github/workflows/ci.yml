@@ -48,7 +48,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: "3.9" } # oldest supported (abi3-py39)
+          - { os: ubuntu-latest, python: "3.10" } # oldest supported (abi3-py310)
           - { os: ubuntu-latest, python: "3.13" }
           - { os: macos-latest, python: "3.13" }
           - { os: windows-latest, python: "3.13" }

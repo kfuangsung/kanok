@@ -6,7 +6,7 @@ build-backend = "maturin"
 name = "kanok"
 description = "Fast retrieval and classic ML algorithms, written from scratch in Rust, with Python bindings."
 readme = "../../README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = "MIT OR Apache-2.0"
 dependencies = ["numpy>=1.21"]
 dynamic = ["version"]
