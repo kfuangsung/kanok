@@ -11,7 +11,7 @@ from kanok.ensemble import (
 )
 from kanok.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
 from kanok.random_projection import GaussianRandomProjection, SparseRandomProjection
-from kanok.svm import SVC
+from kanok.svm import SVC, SVR
 from kanok.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 __all__ = [
@@ -32,6 +32,7 @@ __all__ = [
     "RandomForestRegressor",
     "Ridge",
     "SVC",
+    "SVR",
     "SparseRandomProjection",
     "__version__",
 ]

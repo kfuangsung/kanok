@@ -273,3 +273,34 @@ def svc_fit(
     max_iter: int | None = None,
     shrinking: bool = True,
 ) -> SvcModel: ...
+
+class SvrModel:
+    @property
+    def support(self) -> npt.NDArray[np.int32]: ...
+    @property
+    def support_vectors(self) -> npt.NDArray[np.float64]: ...
+    @property
+    def dual_coef(self) -> npt.NDArray[np.float64]: ...
+    @property
+    def intercept(self) -> float: ...
+    @property
+    def n_iter(self) -> int: ...
+    @property
+    def converged(self) -> bool: ...
+    def predict(self, x: npt.ArrayLike) -> npt.NDArray[np.float64]: ...
+
+def svr_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    sample_weight: npt.ArrayLike | None = None,
+    epsilon: float = 0.1,
+    c: float = 1.0,
+    kernel: str = "rbf",
+    degree: int = 3,
+    gamma: float = 1.0,
+    coef0: float = 0.0,
+    tol: float = 1e-3,
+    cache_size: float = 200.0,
+    max_iter: int | None = None,
+    shrinking: bool = True,
+) -> SvrModel: ...

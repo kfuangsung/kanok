@@ -321,6 +321,8 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?)?;
     m.add_class::<svm::PySvcModel>()?;
     m.add_function(wrap_pyfunction!(svm::svc_fit, m)?)?;
+    m.add_class::<svm::PySvrModel>()?;
+    m.add_function(wrap_pyfunction!(svm::svr_fit, m)?)?;
     m.add_class::<tree::PyTree>()?;
     m.add_function(wrap_pyfunction!(tree::tree_regressor_fit, m)?)?;
     m.add_function(wrap_pyfunction!(tree::tree_classifier_fit, m)?)?;

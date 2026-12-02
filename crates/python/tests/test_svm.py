@@ -1,4 +1,4 @@
-"""kanok.SVC against the optimality conditions and scikit-learn (libsvm).
+"""kanok.SVC and kanok.SVR against the optimality conditions and scikit-learn (libsvm).
 
 libsvm stores kernel values as float32, so at a tight ``tol`` its solution
 still violates the optimality conditions by 1e-7 to 1e-5 in float64. The main
@@ -14,7 +14,7 @@ import pytest
 sklearn = pytest.importorskip("sklearn")
 from sklearn import svm as sk  # noqa: E402
 from sklearn.base import clone  # noqa: E402
-from sklearn.datasets import make_classification  # noqa: E402
+from sklearn.datasets import make_classification, make_friedman1  # noqa: E402
 from sklearn.metrics.pairwise import pairwise_kernels  # noqa: E402
 from sklearn.model_selection import GridSearchCV  # noqa: E402
 from sklearn.pipeline import make_pipeline  # noqa: E402
@@ -196,3 +196,81 @@ def test_errors():
         _ = kanok.SVC().fit(X, y).coef_
     with pytest.raises(ValueError, match="features"):
         kanok.SVC().fit(X, y).predict(X[:, :3])
+
+
+# ---------------------------------------------------------------- regression
+
+
+def reg_data(n=400):
+    # Standardized: on the raw features the polynomial kernel is so badly
+    # conditioned that both libraries need millions of steps.
+    X, y = make_friedman1(n, n_features=6, noise=0.5, random_state=0)
+    return StandardScaler().fit_transform(X), y / 5.0
+
+
+@pytest.mark.parametrize("n", [400, 2000])
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("name", KERNELS)
+def test_svr_is_optimal(name, weighted, n):
+    if name == "poly" and n > 400:
+        pytest.skip("needs tens of millions of steps at this tol (scikit-learn too)")
+    X, y = reg_data(n)
+    params, sw = KERNELS[name], weights(n) if weighted else np.ones(n)
+    m = kanok.SVR(C=2.0, epsilon=0.05, tol=TOL, **params).fit(X, y, sample_weight=sw)
+    np.testing.assert_array_equal(X[m.support_], m.support_vectors_)
+    C = 2.0 * sw
+    beta = np.zeros(n)
+    beta[m.support_] = m.dual_coef_[0]
+    assert np.all(np.abs(beta) <= C) and abs(beta.sum()) < 1e-10
+    K = kernel_matrix(params, X, X, X)
+    f = K @ beta + m.intercept_[0]
+    np.testing.assert_allclose(m.predict(X), f, atol=1e-8)
+
+    r, slack = y - f, 5 * TOL
+    free = (beta != 0) & (np.abs(beta) < C)
+    bound = (beta != 0) & (np.abs(beta) == C)
+    used = C > 0
+    assert np.all(np.abs(r[(beta == 0) & used]) <= 0.05 + slack)
+    assert np.all(np.abs(r[free] - 0.05 * np.sign(beta[free])) <= slack)
+    assert np.all(r[bound] * np.sign(beta[bound]) >= 0.05 - slack)
+    if name != "sigmoid":
+        quad = beta @ K @ beta
+        primal = 0.5 * quad + C @ np.maximum(0.0, np.abs(r) - 0.05)
+        dual = y @ beta - 0.05 * np.abs(beta).sum() - 0.5 * quad
+        assert -1e-12 < (primal - dual) / primal < 1e-8
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("name", KERNELS)
+def test_svr_matches_sklearn(name, weighted):
+    X, y = reg_data()
+    sw = weights(len(y)) if weighted else None
+    params = {"C": 2.0, "epsilon": 0.05, "tol": TOL, **KERNELS[name]}
+    ours = kanok.SVR(**params).fit(X, y, sample_weight=sw)
+    ref = sk.SVR(**params).fit(X, y, sample_weight=sw)
+    np.testing.assert_allclose(ours.predict(X), ref.predict(X), atol=ATOL[name])
+    np.testing.assert_allclose(ours.intercept_, ref.intercept_, atol=10 * ATOL[name])
+    assert ours.score(X, y) == pytest.approx(ref.score(X, y), abs=1e-3)
+    assert ours.dual_coef_.shape[0] == ref.dual_coef_.shape[0] == 1
+    if name == "linear":
+        np.testing.assert_allclose(ours.coef_, ref.coef_, atol=1e-3)
+    if name == "rbf" and not weighted:
+        np.testing.assert_array_equal(ours.support_, ref.support_)
+
+
+def test_svr_interop_and_errors():
+    X, y = reg_data()
+    flat = kanok.SVR(epsilon=100.0).fit(X, y)
+    assert len(flat.support_) == 0 and np.ptp(flat.predict(X)) == 0.0
+    assert flat.predict(X)[0] == pytest.approx(sk.SVR(epsilon=100.0).fit(X, y).predict(X)[0])
+    model = kanok.SVR(C=3.0)
+    assert repr(model) == "SVR(C=3.0)" and clone(model).get_params() == model.get_params()
+    assert make_pipeline(StandardScaler(), kanok.SVR()).fit(X, y).score(X, y) > 0.7
+    with pytest.raises(NotFittedError):
+        kanok.SVR().predict(X)
+    with pytest.raises(ValueError, match="epsilon"):
+        kanok.SVR(epsilon=-0.1).fit(X, y)
+    with pytest.raises(ValueError, match="NaN"):
+        kanok.SVR().fit(X, np.where(y > 2, np.nan, y))
+    with pytest.warns(ConvergenceWarning):
+        kanok.SVR(max_iter=2).fit(X, y)

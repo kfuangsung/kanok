@@ -90,6 +90,8 @@ macro_rules! svm_setters {
     };
 }
 
+pub(super) use svm_setters;
+
 /// Support vector classifier; more than two classes are handled one-vs-one.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Svc {

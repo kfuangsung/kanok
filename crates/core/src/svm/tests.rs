@@ -249,3 +249,79 @@ fn max_iter_and_errors() {
     );
     assert!(m.predict(Array2::zeros((1, 3)).view()).is_err());
 }
+
+/// The ε-SVR optimality conditions, recomputed from the fitted model: every
+/// residual must agree with its coefficient's place in `[−C, C]`.
+fn check_svr(m: &SvrModel, x: &Array2<f64>, y: &Array1<f64>, c: f64, eps: f64, slack: f64) {
+    let mut coef = Array1::<f64>::zeros(y.len());
+    for (&i, &v) in m.support.iter().zip(&m.dual_coef) {
+        coef[i] = v;
+    }
+    assert!(coef.sum().abs() < 1e-11);
+    let r = y - &m.predict(x.view()).unwrap();
+    for (&b, &r) in coef.iter().zip(&r) {
+        assert!(b.abs() <= c);
+        if b == 0. {
+            assert!(r.abs() <= eps + slack, "inside the tube: {r}");
+        } else if b.abs() < c {
+            assert!((r - eps * b.signum()).abs() <= slack, "on its edge: {r}");
+        } else {
+            assert!(r * b.signum() >= eps - slack, "outside: {r}");
+        }
+    }
+}
+
+#[test]
+fn svr_by_hand_and_optimal() {
+    // Two points on y = x: the flattest line within 0.5 of both has slope 0.5.
+    let m = Svr::new()
+        .kernel(Kernel::Linear)
+        .epsilon(0.5)
+        .c(10.)
+        .tol(1e-10)
+        .fit(array![[-1.], [1.]].view(), array![-1., 1.].view())
+        .unwrap();
+    let p = m.predict(array![[-1.], [0.], [4.]].view()).unwrap();
+    assert_abs_diff_eq!(p, array![-0.5, 0., 2.], epsilon = 1e-9);
+    assert_abs_diff_eq!(m.dual_coef, array![-0.25, 0.25], epsilon = 1e-9);
+
+    let (x, labels) = data(1500, 3, 3, 8);
+    let mut next = uniform(9);
+    let y = Array1::from_shape_fn(1500, |i| f64::from(labels[i]) + x[[i, 2]] + 0.2 * next());
+    for shrinking in [false, true] {
+        let m = Svr::new()
+            .c(2.)
+            .tol(1e-9)
+            .shrinking(shrinking)
+            .fit(x.view(), y.view())
+            .unwrap();
+        assert!(m.converged && m.dual_coef.iter().any(|b| b.abs() == 2.));
+        check_svr(&m, &x, &y, 2., 0.1, 2e-9);
+    }
+}
+
+#[test]
+fn svr_edge_cases_and_errors() {
+    let (x, _) = data(60, 2, 2, 10);
+    let y = x.column(0).to_owned();
+    // A tube wider than the data: no support vectors, a constant inside it.
+    let m = Svr::new().epsilon(5.).fit(x.view(), y.view()).unwrap();
+    assert!(m.support.is_empty());
+    let p = m.predict(x.view()).unwrap();
+    assert!(p.iter().zip(&y).all(|(p, y)| (p - y).abs() <= 5.));
+    // ε = 0 is allowed; zero weights drop samples.
+    let exact = Svr::new()
+        .epsilon(0.)
+        .tol(1e-8)
+        .fit(x.view(), y.view())
+        .unwrap();
+    check_svr(&exact, &x, &y, 1., 0., 1e-7);
+    let w = Array1::from_shape_fn(60, |i| f64::from(u8::from(i >= 20)));
+    let a = Svr::new()
+        .fit_weighted(x.view(), y.view(), Some(w.view()))
+        .unwrap();
+    assert!(a.support.iter().all(|&i| i >= 20));
+    assert!(Svr::new().epsilon(-1.).fit(x.view(), y.view()).is_err());
+    assert!(Svr::new().c(-1.).fit(x.view(), y.view()).is_err());
+    assert!(m.predict(Array2::zeros((1, 3)).view()).is_err());
+}

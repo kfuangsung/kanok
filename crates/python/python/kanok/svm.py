@@ -1,9 +1,9 @@
 """Support vector machines with scikit-learn's API, solved in Rust.
 
-``SVC`` solves the same problem as scikit-learn's (libsvm's C-SVC), with the
-same one-vs-one multiclass scheme and sign conventions. It keeps kernel values
-in ``float64`` where libsvm uses ``float32``, so iteration counts and the last
-digits differ.
+``SVC`` and ``SVR`` solve the same problems as scikit-learn's (libsvm's C-SVC
+and epsilon-SVR), with the same one-vs-one multiclass scheme and sign
+conventions. They keep kernel values in ``float64`` where libsvm uses
+``float32``, so iteration counts and the last digits differ.
 """
 
 from __future__ import annotations
@@ -13,9 +13,9 @@ import numbers
 import numpy as np
 
 from kanok import _kanok
-from kanok._base import _BaseEstimator, _check_sample_weight, _check_X, _check_y
+from kanok._base import _BaseEstimator, _check_sample_weight, _check_X, _check_y, _r2_score
 
-__all__ = ["SVC"]
+__all__ = ["SVC", "SVR"]
 
 
 class _BaseSVM(_BaseEstimator):
@@ -188,3 +188,66 @@ class SVC(_BaseSVM):
     def score(self, X, y, sample_weight=None) -> float:
         """Mean accuracy."""
         return float(np.average(self.predict(X) == _check_y(y), weights=sample_weight))
+
+
+class SVR(_BaseSVM):
+    """Epsilon-support vector regression.
+
+    Args:
+        epsilon: errors up to this size cost nothing (default 0.1).
+        C: penalty per unit of error beyond ``epsilon``, ``> 0`` (default 1).
+        Other arguments: as for :class:`SVC`.
+    """
+
+    _estimator_type = "regressor"
+
+    def __init__(
+        self,
+        *,
+        kernel: str = "rbf",
+        degree: int = 3,
+        gamma="scale",
+        coef0: float = 0.0,
+        tol: float = 1e-3,
+        C: float = 1.0,
+        epsilon: float = 0.1,
+        shrinking: bool = True,
+        cache_size: float = 200,
+        max_iter: int = -1,
+    ):
+        self.kernel = kernel
+        self.degree = degree
+        self.gamma = gamma
+        self.coef0 = coef0
+        self.tol = tol
+        self.C = C
+        self.epsilon = epsilon
+        self.shrinking = shrinking
+        self.cache_size = cache_size
+        self.max_iter = max_iter
+
+    def fit(self, X, y, sample_weight=None):
+        X, y = _check_X(X), _check_y(y).astype(np.float64)
+        weight = _check_sample_weight(sample_weight, X.shape[0])
+        model = _kanok.svr_fit(X, y, weight, epsilon=float(self.epsilon), **self._solver_kwargs(X))
+        self._model = model
+        self.support_ = model.support
+        self.support_vectors_ = model.support_vectors
+        self.n_support_ = np.array([len(self.support_)], dtype=np.int32)
+        self.dual_coef_ = model.dual_coef[np.newaxis, :]
+        self.intercept_ = np.array([model.intercept])
+        self.n_iter_ = model.n_iter
+        self.n_features_in_ = X.shape[1]
+        self._warn_if_not_converged(model.converged)
+        return self
+
+    def _linear_coef(self) -> np.ndarray:
+        return self.dual_coef_ @ self.support_vectors_
+
+    def predict(self, X) -> np.ndarray:
+        X = self._X(X)
+        return self._model.predict(X)
+
+    def score(self, X, y, sample_weight=None) -> float:
+        """Coefficient of determination R²."""
+        return _r2_score(_check_y(y).astype(np.float64), self.predict(X), sample_weight)
