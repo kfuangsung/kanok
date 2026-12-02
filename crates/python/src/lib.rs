@@ -3,12 +3,39 @@
 //! Heavy work runs with the GIL released (`py.detach`), so other Python
 //! threads keep running while Rust (and rayon) does the search.
 
-use kanok_core::retrieval::Bm25;
-use numpy::ndarray::Array2;
-use numpy::{IntoPyArray, PyArray1, PyArray2};
+use kanok_core::KanokError;
+use kanok_core::retrieval::{Bm25, CosineIndex};
+use numpy::ndarray::{Array2, ArrayView1, ArrayView2, Ix1, Ix2};
+use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike2, PyArrayLikeDyn};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
+
+fn value_error(err: KanokError) -> PyErr {
+    PyValueError::new_err(err.to_string())
+}
+
+/// A query argument that may hold one vector (1-D) or many (2-D).
+enum Queries<'a> {
+    One(ArrayView1<'a, f32>),
+    Many(ArrayView2<'a, f32>),
+}
+
+impl<'a> Queries<'a> {
+    fn from_view(view: numpy::ndarray::ArrayViewD<'a, f32>) -> PyResult<Self> {
+        match view.ndim() {
+            1 => Ok(Self::One(
+                view.into_dimensionality::<Ix1>().expect("ndim checked"),
+            )),
+            2 => Ok(Self::Many(
+                view.into_dimensionality::<Ix2>().expect("ndim checked"),
+            )),
+            n => Err(PyValueError::new_err(format!(
+                "queries must be 1-D (one query) or 2-D (one per row), got {n}-D"
+            ))),
+        }
+    }
+}
 
 /// Turns ranked hits into `(indices, scores)` NumPy arrays.
 ///
@@ -118,9 +145,80 @@ impl PyBm25 {
     }
 }
 
+/// Exact top-k cosine similarity search over dense vectors (brute force, parallel).
+///
+/// Args:
+///     embeddings: 2-D array ``(n, dim)``; cast to float32.
+#[pyclass(name = "CosineIndex", module = "kanok._kanok")]
+struct PyCosineIndex {
+    inner: CosineIndex,
+}
+
+#[pymethods]
+impl PyCosineIndex {
+    #[new]
+    fn new(py: Python<'_>, embeddings: PyArrayLike2<'_, f32, AllowTypeChange>) -> PyResult<Self> {
+        let view = embeddings.as_array();
+        let inner = py
+            .detach(|| CosineIndex::from_array(view))
+            .map_err(value_error)?;
+        Ok(Self { inner })
+    }
+
+    /// Appends rows; their ids continue from ``len(index)``.
+    fn add(
+        &mut self,
+        py: Python<'_>,
+        embeddings: PyArrayLike2<'_, f32, AllowTypeChange>,
+    ) -> PyResult<()> {
+        let view = embeddings.as_array();
+        let inner = &mut self.inner;
+        py.detach(|| inner.add(view)).map_err(value_error)
+    }
+
+    /// The ``k`` most similar vectors: ``(indices, cosine similarities)``, best first.
+    ///
+    /// A 1-D query gives 1-D arrays; a 2-D batch gives ``(n_queries, min(k, len))`` arrays.
+    fn search<'py>(
+        &self,
+        py: Python<'py>,
+        queries: PyArrayLikeDyn<'py, f32, AllowTypeChange>,
+        k: usize,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let inner = &self.inner;
+        match Queries::from_view(queries.as_array())? {
+            Queries::One(q) => hits_1d(py, py.detach(|| inner.search(q, k)).map_err(value_error)?),
+            Queries::Many(qs) => {
+                let hits = py
+                    .detach(|| inner.search_batch(qs, k))
+                    .map_err(value_error)?;
+                hits_2d(py, hits, k.min(inner.len()), f32::NAN)
+            }
+        }
+    }
+
+    #[getter]
+    fn dim(&self) -> usize {
+        self.inner.dim()
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.len()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "CosineIndex(n={}, dim={})",
+            self.inner.len(),
+            self.inner.dim()
+        )
+    }
+}
+
 #[pymodule]
 fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<PyBm25>()?;
+    m.add_class::<PyCosineIndex>()?;
     Ok(())
 }
