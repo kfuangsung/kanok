@@ -1,4 +1,4 @@
-from typing import Sequence, overload
+from typing import Any, Sequence, overload
 
 import numpy as np
 import numpy.typing as npt
@@ -61,3 +61,44 @@ def logistic_regression_fit(
     max_iter: int = 100,
     tol: float = 1e-4,
 ) -> tuple[npt.NDArray[np.float64], float, int, bool]: ...
+
+# Decision trees: fit functions behind kanok.tree, returning a fitted Tree.
+class Tree:
+    def predict(self, x: npt.ArrayLike) -> npt.NDArray[np.float64]: ...
+    def apply(self, x: npt.ArrayLike) -> npt.NDArray[np.int64]: ...
+    def feature_importances(self) -> npt.NDArray[np.float64]: ...
+    def arrays(self) -> dict[str, npt.NDArray[Any]]: ...
+    @property
+    def node_count(self) -> int: ...
+    @property
+    def depth(self) -> int: ...
+    @property
+    def n_leaves(self) -> int: ...
+    @property
+    def n_features(self) -> int: ...
+    @property
+    def n_outputs(self) -> int: ...
+
+def tree_regressor_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    sample_weight: npt.ArrayLike | None = None,
+    max_depth: int | None = None,
+    min_samples_split: int = 2,
+    min_samples_leaf: int = 1,
+    max_features: int | None = None,
+    min_impurity_decrease: float = 0.0,
+    random_state: int = 0,
+) -> Tree: ...
+def tree_classifier_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    sample_weight: npt.ArrayLike | None = None,
+    criterion: str = "gini",
+    max_depth: int | None = None,
+    min_samples_split: int = 2,
+    min_samples_leaf: int = 1,
+    max_features: int | None = None,
+    min_impurity_decrease: float = 0.0,
+    random_state: int = 0,
+) -> Tree: ...

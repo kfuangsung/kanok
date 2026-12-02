@@ -17,7 +17,7 @@ mod linear;
 mod logistic;
 mod ridge;
 #[cfg(test)]
-mod testdata;
+pub(crate) mod testdata;
 
 use ndarray::{Array1, ArrayView1, ArrayView2};
 

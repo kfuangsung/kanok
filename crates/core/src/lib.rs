@@ -5,5 +5,8 @@ mod linalg;
 pub mod linear_model;
 pub mod optim;
 pub mod retrieval;
+mod rng;
+pub mod tree;
+mod validate;
 
 pub use error::KanokError;
