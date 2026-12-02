@@ -11,6 +11,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
+mod ensemble;
 mod linear_model;
 mod tree;
 
@@ -309,5 +310,8 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<tree::PyTree>()?;
     m.add_function(wrap_pyfunction!(tree::tree_regressor_fit, m)?)?;
     m.add_function(wrap_pyfunction!(tree::tree_classifier_fit, m)?)?;
+    m.add_class::<ensemble::PyForest>()?;
+    m.add_function(wrap_pyfunction!(ensemble::forest_regressor_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(ensemble::forest_classifier_fit, m)?)?;
     Ok(())
 }

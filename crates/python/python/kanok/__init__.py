@@ -1,6 +1,7 @@
 """Lai Kanok: fast retrieval and classic ML algorithms, written from scratch in Rust."""
 
 from kanok._kanok import BM25, CosineIndex, HNSW, __version__
+from kanok.ensemble import RandomForestClassifier, RandomForestRegressor
 from kanok.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
 from kanok.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
@@ -13,6 +14,8 @@ __all__ = [
     "Lasso",
     "LinearRegression",
     "LogisticRegression",
+    "RandomForestClassifier",
+    "RandomForestRegressor",
     "Ridge",
     "__version__",
 ]
