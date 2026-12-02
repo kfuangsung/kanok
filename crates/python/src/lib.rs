@@ -11,6 +11,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
+mod cluster;
 mod ensemble;
 mod linear_model;
 mod tree;
@@ -307,6 +308,8 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(linear_model::ridge_fit, m)?)?;
     m.add_function(wrap_pyfunction!(linear_model::lasso_fit, m)?)?;
     m.add_function(wrap_pyfunction!(linear_model::logistic_regression_fit, m)?)?;
+    m.add_class::<cluster::PyKMeansModel>()?;
+    m.add_function(wrap_pyfunction!(cluster::kmeans_fit, m)?)?;
     m.add_class::<tree::PyTree>()?;
     m.add_function(wrap_pyfunction!(tree::tree_regressor_fit, m)?)?;
     m.add_function(wrap_pyfunction!(tree::tree_classifier_fit, m)?)?;

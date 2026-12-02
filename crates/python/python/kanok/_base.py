@@ -51,6 +51,8 @@ class _BaseEstimator:
 
     _estimator_type: str | None = None
     _multiclass = False
+    _requires_y = True
+    _is_transformer = False
 
     @classmethod
     def _param_names(cls) -> list[str]:
@@ -77,12 +79,13 @@ class _BaseEstimator:
 
     def __sklearn_tags__(self):
         """Estimator tags for scikit-learn >= 1.6 (only scikit-learn calls this)."""
-        from sklearn.utils import ClassifierTags, RegressorTags, Tags, TargetTags
+        from sklearn.utils import ClassifierTags, RegressorTags, Tags, TargetTags, TransformerTags
 
         kind = self._estimator_type
         return Tags(
             estimator_type=kind,
-            target_tags=TargetTags(required=True),
+            target_tags=TargetTags(required=self._requires_y),
+            transformer_tags=TransformerTags() if self._is_transformer else None,
             regressor_tags=RegressorTags() if kind == "regressor" else None,
             classifier_tags=ClassifierTags(multi_class=self._multiclass) if kind == "classifier" else None,
         )
@@ -138,3 +141,18 @@ def _seed(random_state) -> int:
     if isinstance(random_state, np.random.Generator):
         return int(random_state.integers(np.iinfo(np.int64).max))
     raise ValueError(f"random_state must be None, an int or a NumPy RNG, got {random_state!r}")
+
+
+class _TransformerMixin:
+    """``fit_transform`` and ``get_feature_names_out`` for estimators with ``transform``."""
+
+    _is_transformer = True
+
+    def fit_transform(self, X, y=None, **fit_params):
+        return self.fit(X, y, **fit_params).transform(X)
+
+    def get_feature_names_out(self, input_features=None) -> np.ndarray:
+        """``<classname><i>`` for each output column, as scikit-learn names them."""
+        self._check_is_fitted()
+        prefix = type(self).__name__.lower()
+        return np.asarray([f"{prefix}{i}" for i in range(self._n_features_out)], dtype=object)
