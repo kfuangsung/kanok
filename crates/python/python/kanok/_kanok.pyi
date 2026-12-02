@@ -40,3 +40,24 @@ class HNSW:
     @property
     def dim(self) -> int: ...
     def __len__(self) -> int: ...
+
+# Linear models: fit functions behind kanok.linear_model. Each returns
+# (coef, intercept, n_iter, converged).
+def linear_regression_fit(
+    x: npt.ArrayLike, y: npt.ArrayLike, fit_intercept: bool = True, solver: str = "lstsq", max_iter: int = 10_000, tol: float = 1e-6
+) -> tuple[npt.NDArray[np.float64], float, int, bool]: ...
+def ridge_fit(
+    x: npt.ArrayLike, y: npt.ArrayLike, alpha: float = 1.0, fit_intercept: bool = True
+) -> tuple[npt.NDArray[np.float64], float, int, bool]: ...
+def lasso_fit(
+    x: npt.ArrayLike, y: npt.ArrayLike, alpha: float = 1.0, fit_intercept: bool = True, max_iter: int = 1000, tol: float = 1e-4
+) -> tuple[npt.NDArray[np.float64], float, int, bool]: ...
+def logistic_regression_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    c: float = 1.0,
+    fit_intercept: bool = True,
+    solver: str = "newton",
+    max_iter: int = 100,
+    tol: float = 1e-4,
+) -> tuple[npt.NDArray[np.float64], float, int, bool]: ...

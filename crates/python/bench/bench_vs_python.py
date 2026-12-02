@@ -141,6 +141,29 @@ def bench_hnsw(n: int, dim: int, n_queries: int) -> None:
         row(f"HNSW ef={ef}, {n_queries} queries (hnswlib recall@10 {rec:.3f})", "hnswlib", t_ref, t_hnsw)
 
 
+def bench_linear_models(n: int, d: int) -> None:
+    """kanok vs scikit-learn fit times, with the largest coefficient difference."""
+    try:
+        from sklearn import linear_model as sk
+        from sklearn.datasets import make_classification, make_regression
+    except ImportError:
+        print("scikit-learn not installed: skipping linear models", file=sys.stderr)
+        return
+    X, y = make_regression(n_samples=n, n_features=d, n_informative=d // 4, noise=5.0, random_state=0)
+    Xc, yc = make_classification(n_samples=n, n_features=d, n_informative=d // 4, random_state=0)
+    cases = [
+        ("LinearRegression", kanok.LinearRegression(), sk.LinearRegression(), X, y),
+        ("Ridge", kanok.Ridge(1.0), sk.Ridge(1.0), X, y),
+        ("Lasso alpha=1", kanok.Lasso(1.0), sk.Lasso(1.0), X, y),
+        ("LogisticRegression", kanok.LogisticRegression(), sk.LogisticRegression(), Xc, yc),
+    ]
+    for name, ours, ref, Xi, yi in cases:
+        t_ref = timeit(lambda: ref.fit(Xi, yi), 3)
+        t_ours = timeit(lambda: ours.fit(Xi, yi), 3)
+        diff = float(np.max(np.abs(np.ravel(ours.coef_) - np.ravel(ref.coef_))))
+        row(f"{name} fit, {n:,} x {d} (max coef diff {diff:.1e})", "scikit-learn", t_ref, t_ours)
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--quick", action="store_true", help="smaller sizes")
@@ -149,6 +172,7 @@ def main() -> None:
     bench_bm25(50_000 // s, 100)
     bench_cosine(100_000 // s, 384, 100)
     bench_hnsw(50_000 // s, 128, 1000)
+    bench_linear_models(100_000 // s, 100)
 
     print("| Task | Baseline | kanok | Speed-up |")
     print("|---|---|---|---|")

@@ -1,0 +1,244 @@
+//! Bridge to [faer] for the dense factorizations the models need.
+//!
+//! Data stays in `ndarray` everywhere else; this module views it as faer
+//! matrices (zero-copy when the array is contiguous, row-major) and runs the
+//! SVD and Cholesky decompositions.
+
+use faer::linalg::solvers::Solve;
+use faer::{Conj, Mat, MatRef, Par, Side};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, CowArray, Ix2};
+
+use crate::KanokError;
+
+/// A row-major copy of `x` when it isn't already contiguous, so faer can view it.
+pub(crate) fn standard(x: ArrayView2<'_, f64>) -> CowArray<'_, f64, Ix2> {
+    if x.is_standard_layout() {
+        x.into()
+    } else {
+        x.as_standard_layout().into_owned().into()
+    }
+}
+
+/// Views a contiguous row-major array as a faer matrix.
+pub(crate) fn as_faer<'a>(x: &'a CowArray<'_, f64, Ix2>) -> MatRef<'a, f64> {
+    let data = x.as_slice().expect("standard layout is contiguous");
+    MatRef::from_row_major_slice(data, x.nrows(), x.ncols())
+}
+
+/// A column vector `y` as an `n × 1` faer matrix.
+pub(crate) fn column(y: ArrayView1<'_, f64>) -> Mat<f64> {
+    Mat::from_fn(y.len(), 1, |i, _| y[i])
+}
+
+/// The first column of a faer matrix as an ndarray vector.
+pub(crate) fn to_array1(m: MatRef<'_, f64>) -> Array1<f64> {
+    Array1::from_iter((0..m.nrows()).map(|i| m[(i, 0)]))
+}
+
+/// A faer matrix as an ndarray matrix.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn to_array2(m: MatRef<'_, f64>) -> Array2<f64> {
+    Array2::from_shape_fn((m.nrows(), m.ncols()), |(i, j)| m[(i, j)])
+}
+
+/// Minimum-norm least-squares solution of `a · w ≈ b`.
+///
+/// Uses the thin SVD `a = U Σ Vᵀ`, so `w = V Σ⁺ Uᵀ b`. Singular values below
+/// `rcond · σ_max` count as zero (the `cond` argument of `scipy.linalg.lstsq`,
+/// which scikit-learn sets from `LinearRegression(tol=...)`): rank-deficient,
+/// e.g. collinear, inputs get the minimum-norm answer instead of blowing up.
+pub(crate) fn lstsq_min_norm(
+    a: MatRef<'_, f64>,
+    b: MatRef<'_, f64>,
+    rcond: f64,
+) -> Result<Array1<f64>, KanokError> {
+    let svd_err = |e| KanokError::Numerical(format!("SVD did not converge: {e:?}"));
+    if a.nrows() >= a.ncols() {
+        // Tall: a = Q R, then the SVD of the small d × d factor R = U Σ Vᵀ, so
+        // a = (Q U) Σ Vᵀ and w = V Σ⁺ Uᵀ (Qᵀ b). Same singular values as `a`,
+        // much cheaper than an SVD of the whole n × d matrix (LAPACK's
+        // least-squares drivers do the same).
+        let (r, qtb) = qr_r_and_qt_b(a, b);
+        let svd = r.thin_svd().map_err(svd_err)?;
+        Ok(pinv_solve(
+            svd.U(),
+            svd.S().column_vector(),
+            svd.V(),
+            qtb.as_ref(),
+            rcond,
+        ))
+    } else {
+        // Wide: `aᵀ` is a column-major view of the same memory, and if
+        // `aᵀ = U' Σ V'ᵀ` then `a = V' Σ U'ᵀ`: same singular values, U and V swapped.
+        let svd = a.transpose().thin_svd().map_err(svd_err)?;
+        Ok(pinv_solve(
+            svd.V(),
+            svd.S().column_vector(),
+            svd.U(),
+            b,
+            rcond,
+        ))
+    }
+}
+
+/// Householder QR of a tall `a` (`n ≥ d`): returns `R` (`d × d`) and `Qᵀb`
+/// (first `d` entries), without forming `Q`.
+///
+/// Runs single-threaded on purpose: for narrow matrices (e.g. 10,000 × 100)
+/// faer's multithreaded QR measured about 6× slower than sequential on a
+/// 16-thread CPU. Calling the low-level routine lets us pick the parallelism
+/// per call instead of changing faer's process-wide setting.
+fn qr_r_and_qt_b(a: MatRef<'_, f64>, b: MatRef<'_, f64>) -> (Mat<f64>, Mat<f64>) {
+    use faer::dyn_stack::{MemBuffer, MemStack};
+    use faer::linalg::householder;
+    use faer::linalg::qr::no_pivoting::factor;
+
+    let (n, d) = a.shape();
+    let par = Par::Seq;
+    let block = factor::recommended_block_size::<f64>(n, d);
+    let mut qr = a.to_owned(); // column-major copy, factored in place
+    let mut coeff = Mat::zeros(block, d);
+    let scratch = factor::qr_in_place_scratch::<f64>(n, d, block, par, Default::default());
+    factor::qr_in_place(
+        qr.as_mut(),
+        coeff.as_mut(),
+        par,
+        MemStack::new(&mut MemBuffer::new(scratch)),
+        Default::default(),
+    );
+
+    // R is the upper triangle; the Householder vectors sit below the diagonal
+    // with an implicit 1 on it (faer's convention, see `split_LU`).
+    let r = Mat::from_fn(d, d, |i, j| if i <= j { qr[(i, j)] } else { 0. });
+    for j in 0..d {
+        for i in 0..j {
+            qr[(i, j)] = 0.;
+        }
+        qr[(j, j)] = 1.;
+    }
+    let mut qtb = b.to_owned();
+    let scratch =
+        householder::apply_block_householder_sequence_transpose_on_the_left_in_place_scratch::<f64>(
+            n,
+            block,
+            qtb.ncols(),
+        );
+    householder::apply_block_householder_sequence_transpose_on_the_left_in_place_with_conj(
+        qr.as_ref(),
+        coeff.as_ref(),
+        Conj::No,
+        qtb.as_mut(),
+        par,
+        MemStack::new(&mut MemBuffer::new(scratch)),
+    );
+    let qtb = qtb.get(..d, ..).to_owned();
+    (r, qtb)
+}
+
+/// `V Σ⁺ Uᵀ b`, treating singular values `≤ rcond · σ_max` as zero.
+fn pinv_solve(
+    u: MatRef<'_, f64>,
+    s: faer::ColRef<'_, f64>,
+    v: MatRef<'_, f64>,
+    b: MatRef<'_, f64>,
+    rcond: f64,
+) -> Array1<f64> {
+    let s_max = if s.nrows() == 0 { 0. } else { s[0] };
+    let cutoff = rcond * s_max;
+    let mut utb = u.transpose() * b; // k × 1
+    for i in 0..utb.nrows() {
+        utb[(i, 0)] = if s[i] > cutoff {
+            utb[(i, 0)] / s[i]
+        } else {
+            0.
+        };
+    }
+    to_array1((v * &utb).as_ref())
+}
+
+/// Solves `a · x = b` for symmetric positive-definite `a` by Cholesky (`a = L Lᵀ`).
+///
+/// Fails when `a` is not positive definite, and also when it is numerically
+/// singular: `(min Lᵢᵢ / max Lᵢᵢ)²`, a cheap estimate of the reciprocal
+/// condition number, at or below `n · ε`. Rounding can let a singular matrix
+/// (e.g. `XᵀX` with a duplicated column) factor "successfully" with a tiny
+/// pivot, and the solution would then be garbage; callers fall back to SVD.
+pub(crate) fn cholesky_solve(
+    a: MatRef<'_, f64>,
+    b: MatRef<'_, f64>,
+) -> Result<Mat<f64>, KanokError> {
+    let llt = a
+        .llt(Side::Lower)
+        .map_err(|e| KanokError::Numerical(format!("matrix is not positive definite: {e:?}")))?;
+    let l = llt.L();
+    let (lo, hi) = (0..l.nrows()).fold((f64::INFINITY, 0f64), |(lo, hi), i| {
+        let v = l[(i, i)].abs();
+        (lo.min(v), hi.max(v))
+    });
+    if l.nrows() > 0 && (lo / hi).powi(2) <= l.nrows() as f64 * f64::EPSILON {
+        return Err(KanokError::Numerical(
+            "matrix is numerically singular".into(),
+        ));
+    }
+    Ok(llt.solve(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use approx::assert_abs_diff_eq;
+    use ndarray::array;
+
+    #[test]
+    fn lstsq_exact_and_overdetermined() {
+        // y = 2·x0 − x1, exactly.
+        let x = array![[1., 0.], [0., 1.], [1., 1.], [2., 1.]];
+        let y = array![2., -1., 1., 3.];
+        let xs = standard(x.view());
+        let w = lstsq_min_norm(as_faer(&xs), column(y.view()).as_ref(), 1e-12).unwrap();
+        assert_abs_diff_eq!(w, array![2., -1.], epsilon = 1e-12);
+    }
+
+    #[test]
+    fn lstsq_collinear_gives_minimum_norm() {
+        // Two identical columns: any w0 + w1 = 3 fits; minimum norm is (1.5, 1.5).
+        let x = array![[1., 1.], [2., 2.], [3., 3.]];
+        let y = array![3., 6., 9.];
+        let xs = standard(x.view());
+        let w = lstsq_min_norm(as_faer(&xs), column(y.view()).as_ref(), 1e-12).unwrap();
+        assert_abs_diff_eq!(w, array![1.5, 1.5], epsilon = 1e-12);
+        // Wide (n < d) takes the direct-SVD path: minimum-norm exact fit.
+        let x = array![[1., 1., 0.], [0., 1., 1.]];
+        let y = array![2., 2.];
+        let xs = standard(x.view());
+        let w = lstsq_min_norm(as_faer(&xs), column(y.view()).as_ref(), 1e-12).unwrap();
+        // Xᵀ (XXᵀ)⁻¹ y with XXᵀ = [[2, 1], [1, 2]].
+        assert_abs_diff_eq!(w, array![2. / 3., 4. / 3., 2. / 3.], epsilon = 1e-12);
+    }
+
+    #[test]
+    fn non_contiguous_input_is_copied() {
+        let x = array![[1., 2.], [3., 4.], [5., 6.]];
+        let t = x.t(); // column-major view
+        let ts = standard(t);
+        assert_eq!(to_array2(as_faer(&ts)), t.to_owned());
+    }
+
+    #[test]
+    fn cholesky_solves_spd_and_rejects_indefinite() {
+        let a = array![[4., 2.], [2., 3.]];
+        let b = array![[2.], [1.]];
+        let (as_, bs) = (standard(a.view()), standard(b.view()));
+        let x = cholesky_solve(as_faer(&as_), as_faer(&bs)).unwrap();
+        assert_abs_diff_eq!(to_array2(x.as_ref()), array![[0.5], [0.]], epsilon = 1e-12);
+
+        let bad = array![[1., 2.], [2., 1.]];
+        let bad_s = standard(bad.view());
+        assert!(cholesky_solve(as_faer(&bad_s), as_faer(&bs)).is_err());
+
+        // Singular to within one ulp: it factors, but must be refused.
+        let singular = array![[1., 1.], [1., 1. + f64::EPSILON]];
+        let sing_s = standard(singular.view());
+        assert!(cholesky_solve(as_faer(&sing_s), as_faer(&bs)).is_err());
+    }
+}

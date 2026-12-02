@@ -5,8 +5,9 @@
 
 Fast retrieval and classic ML algorithms, written from scratch in Rust, with Python bindings.
 
-**Status: Phase A (retrieval).** BM25 keyword search, exact top-k cosine search and an HNSW
-approximate nearest-neighbor index. Classic ML and GPU versions come later.
+**Status:** Phase A (retrieval) is done: BM25 keyword search, exact top-k cosine search and an
+HNSW approximate nearest-neighbor index. Phase B (classic ML) has started with linear models:
+least squares, Ridge, Lasso and logistic regression. Trees, boosting, SVM and GPU versions come later.
 
 | Package | What it is |
 |---|---|
@@ -41,6 +42,28 @@ idx, sims = hnsw.search(emb[:100], 10, ef=64)  # higher ef: better recall, slowe
 Heavy work releases the GIL. Inputs are cast to `float32`; results are `int64` indices and
 scores sorted best first. Wrong dimensions or parameters raise `ValueError`.
 
+### Linear models
+
+Same objectives, parameters and fitted attributes as scikit-learn, and they work with
+`clone`, pipelines and `GridSearchCV` (kanok doesn't depend on scikit-learn).
+
+```python
+from kanok import LinearRegression, Ridge, Lasso, LogisticRegression
+
+model = Lasso(alpha=0.1).fit(X, y)        # coordinate descent
+model.coef_, model.intercept_, model.n_iter_
+model.predict(X_test); model.score(X_test, y_test)   # R²
+
+Ridge(alpha=1.0).fit(X, y)                 # Cholesky (SVD fallback)
+LinearRegression().fit(X, y)               # least squares via QR + SVD
+LinearRegression(solver="gd").fit(X, y)    # or gradient descent
+
+clf = LogisticRegression(C=1.0).fit(X, labels)   # Newton's method; binary for now
+clf.predict_proba(X_test)                  # (n, 2), columns in clf.classes_ order
+```
+
+Inputs are cast to `float64`. Iterative solvers that hit `max_iter` emit a `ConvergenceWarning`.
+
 ## Rust
 
 ```rust
@@ -55,6 +78,12 @@ let hits = index.search_batch(queries.view(), 10)?;
 let mut hnsw = Hnsw::builder().m(16).ef_construction(200).build(dim)?;
 hnsw.add(embeddings.view())?;
 let hits = hnsw.search(query.view(), 10, 64)?;
+
+use kanok_core::linear_model::{Lasso, LogisticRegression};
+
+let model = Lasso::new().alpha(0.1).fit(x.view(), y.view())?;  // ndarray f64 views
+let y_hat = model.predict(x_test.view())?;
+let clf = LogisticRegression::new().c(1.0).fit(x.view(), labels01.view())?;
 ```
 
 ## How results are checked
@@ -64,28 +93,37 @@ let hits = hnsw.search(query.view(), 10, 64)?;
 | BM25 | plain-Python Lucene BM25; `bm25s` (`method="lucene"`) | exact match (1e-12); bm25s drops the constant `(k1 + 1)` factor, so kanok = `(k1 + 1)` × bm25s and rankings are identical |
 | Cosine top-k | NumPy (`normalize → @ → argsort`) | same indices, scores within 1e-5 |
 | HNSW | exact search (`CosineIndex`); `hnswlib` with the same parameters | recall@10 ≥ 0.95 in tests; recall matches hnswlib at every `ef` |
+| LinearRegression, Ridge | scikit-learn (incl. collinear columns, n < d, no intercept) | coefficients within 1e-9 (1e-8 for collinear / wide data) |
+| Lasso | scikit-learn, same `alpha`/`tol` | coefficients within 1e-8, same zero pattern; same iteration count at default `tol` |
+| LogisticRegression | scikit-learn (L-BFGS) at `tol=1e-10` | coefficients and probabilities within 1e-6, same predictions |
+| Gradient-descent solvers | the direct solvers above | within 1e-5 to 1e-6 |
 
 `rank_bm25.BM25Okapi` uses a different IDF (with an epsilon floor), so it appears only in the
 speed benchmark.
 
 ## Benchmarks
 
-Intel i5-13400F (10 cores, 16 threads), Linux, NumPy 2.5 (OpenBLAS). Best of 7 runs.
+Intel i5-13400F (10 cores, 16 threads), Linux, NumPy 2.5 (OpenBLAS), scikit-learn 1.9. Best of
+7 runs (3 for builds and fits); numbers move by about ±20% between runs.
 Reproduce with `python crates/python/bench/bench_vs_python.py`; Rust-only numbers with
 `cargo bench -p kanok-core`.
 
 | Task | Baseline | kanok | Speed-up |
 |---|---|---|---|
-| BM25, 50,000 docs: build | rank_bm25: 591.0 ms | 436.4 ms | 1.4x |
-| BM25, 50,000 docs: top-10 for 100 queries | rank_bm25: 2,863.7 ms | 1.9 ms | 1,541x |
-| BM25, 50,000 docs: top-10 for 100 queries | bm25s: 26.3 ms | 1.9 ms | 14.2x |
-| Cosine top-10, 100,000 x 384: 1 query | NumPy: 2.5 ms | 2.7 ms | 0.9x |
-| Cosine top-10, 100,000 x 384: 100 queries | NumPy: 61.3 ms | 16.9 ms | 3.6x |
-| HNSW ef=16 (recall@10 0.995), 50,000 x 128 clustered, 1000 queries | kanok exact: 41.6 ms | 2.5 ms | 16.7x |
-| HNSW ef=64 (recall@10 1.000), 50,000 x 128 clustered, 1000 queries | kanok exact: 41.6 ms | 5.8 ms | 7.2x |
-| HNSW build, 50,000 x 128 (1 thread) | hnswlib: 5,793 ms | 9,017 ms | 0.6x |
-| HNSW ef=16, 1000 queries (hnswlib recall@10 0.978) | hnswlib: 1.8 ms | 2.3 ms | 0.8x |
-| HNSW ef=64, 1000 queries (hnswlib recall@10 1.000) | hnswlib: 3.8 ms | 5.2 ms | 0.7x |
+| BM25, 50,000 docs: build | rank_bm25: 590.1 ms | 378.0 ms | 1.6x |
+| BM25, 50,000 docs: top-10 for 100 queries | rank_bm25: 2,779.0 ms | 1.8 ms | 1,528x |
+| BM25, 50,000 docs: top-10 for 100 queries | bm25s: 25.4 ms | 1.8 ms | 14.0x |
+| Cosine top-10, 100,000 x 384: 1 query | NumPy: 2.5 ms | 2.4 ms | 1.1x |
+| Cosine top-10, 100,000 x 384: 100 queries | NumPy: 54.2 ms | 16.8 ms | 3.2x |
+| HNSW ef=16 (recall@10 0.995), 50,000 x 128 clustered, 1000 queries | kanok exact: 41.4 ms | 2.7 ms | 15.1x |
+| HNSW ef=64 (recall@10 1.000), 50,000 x 128 clustered, 1000 queries | kanok exact: 41.4 ms | 6.5 ms | 6.4x |
+| HNSW build, 50,000 x 128 (1 thread) | hnswlib: 6,073.8 ms | 9,107.2 ms | 0.7x |
+| HNSW ef=16, 1000 queries (hnswlib recall@10 0.978) | hnswlib: 2.0 ms | 2.8 ms | 0.7x |
+| HNSW ef=64, 1000 queries (hnswlib recall@10 1.000) | hnswlib: 3.9 ms | 5.4 ms | 0.7x |
+| LinearRegression fit, 100,000 x 100 (max coef diff 2.8e-13) | scikit-learn: 446.2 ms | 207.5 ms | 2.2x |
+| Ridge fit, 100,000 x 100 (max coef diff 1.6e-12) | scikit-learn: 58.4 ms | 41.3 ms | 1.4x |
+| Lasso alpha=1 fit, 100,000 x 100 (max coef diff 1.4e-14) | scikit-learn: 54.7 ms | 51.5 ms | 1.1x |
+| LogisticRegression fit, 100,000 x 100 (max coef diff 1.0e-04) | scikit-learn: 673.2 ms | 311.1 ms | 2.2x |
 
 Notes:
 
@@ -95,12 +133,17 @@ Notes:
 - **HNSW** uses clustered data (closer to real embeddings). On pure 128-d Gaussian noise, recall is
   much lower for kanok and hnswlib alike. kanok is still slower than hnswlib's hand-tuned C++;
   parallel build and a flatter link layout are the next steps.
+- **Linear models** fit `make_regression` / `make_classification` data. LinearRegression runs QR
+  then an SVD of the small `R` factor (as LAPACK does); Ridge solves the `d × d` normal equations
+  by Cholesky. The LogisticRegression coefficient difference (1e-4) is scikit-learn's L-BFGS
+  stopping at its default `tol`; at tight tolerance the two agree to 1e-6. scikit-learn's
+  LinearRegression time varies most between runs (270–450 ms here), so read that row as 1.4–2.2x.
 
 ## Development
 
 ```bash
 uv venv && source .venv/bin/activate
-uv pip install maturin numpy pytest bm25s rank-bm25
+uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn
 maturin develop --release -m crates/python/Cargo.toml
 pytest crates/python/tests
 cargo test --workspace

@@ -1,7 +1,9 @@
 # kanok-core
 
-Fast retrieval algorithms written from scratch in Rust: BM25 (Lucene IDF), exact top-k cosine
-search (rayon + GEMM tiles) and an HNSW approximate nearest-neighbor index.
+Retrieval and classic ML algorithms written from scratch in Rust: BM25 (Lucene IDF), exact top-k
+cosine search (rayon + GEMM tiles), an HNSW approximate nearest-neighbor index, and linear models
+with scikit-learn's objectives (least squares, Ridge, Lasso, logistic regression; faer for the
+linear algebra).
 
 ```rust
 use kanok_core::retrieval::{Bm25, CosineIndex, Hnsw};
@@ -15,6 +17,10 @@ let hits = index.search_batch(queries.view(), 10)?;
 let mut hnsw = Hnsw::builder().m(16).ef_construction(200).build(dim)?;
 hnsw.add(embeddings.view())?;
 let hits = hnsw.search(query.view(), 10, 64)?;
+
+use kanok_core::linear_model::{Lasso, LogisticRegression};
+let model = Lasso::new().alpha(0.1).fit(x.view(), y.view())?;
+let clf = LogisticRegression::new().c(1.0).fit(x.view(), labels01.view())?;
 ```
 
 Python bindings: `pip install kanok`. Benchmarks and details:
