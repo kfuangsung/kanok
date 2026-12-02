@@ -5,6 +5,10 @@ cosine search (rayon + GEMM tiles), an HNSW approximate nearest-neighbor index, 
 with scikit-learn's objectives (least squares, Ridge, Lasso, logistic regression; faer for the
 linear algebra).
 
+```bash
+cargo add kanok-core   # Rust 1.88+
+```
+
 ```rust
 use kanok_core::retrieval::{Bm25, CosineIndex, Hnsw};
 

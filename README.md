@@ -14,6 +14,25 @@ least squares, Ridge, Lasso and logistic regression. Trees, boosting, SVM and GP
 | `kanok` | Python package (PyO3 bindings) |
 | `kanok-core` | Rust library crate |
 
+## Installation
+
+**Python** (3.10+; prebuilt wheels for Linux x86_64/aarch64, macOS arm64/x86_64 and Windows x64):
+
+```bash
+pip install kanok        # or: uv pip install kanok
+```
+
+NumPy is the only dependency. On other platforms pip builds from source, which needs a Rust
+toolchain (1.88+, via [rustup](https://rustup.rs)).
+
+**Rust** (1.88+):
+
+```bash
+cargo add kanok-core
+```
+
+To build from a clone instead, see [Development](#development).
+
 ## Python
 
 ```python
