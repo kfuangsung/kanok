@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from kanok import _kanok
-from kanok._base import _BaseEstimator, _check_X, _seed
+from kanok._base import _BaseEstimator, _check_device, _check_X, _seed
 
 __all__ = ["TSNE", "UMAP"]
 
@@ -130,6 +130,8 @@ class UMAP(_BaseEstimator):
         random_state: seed. With ``None`` all threads move points at once, which is
             faster and not reproducible; with a seed one thread does.
         transform_seed: seed for ``transform``.
+        device: ``"cpu"``, or ``"cuda"`` to find the neighbors on the GPU, exactly for any
+            number of rows (needs ``kanok-gpu``). The rest stays on the CPU.
     """
 
     _fitted_attr = "embedding_"
@@ -149,6 +151,7 @@ class UMAP(_BaseEstimator):
         negative_sample_rate: int = 5,
         random_state=None,
         transform_seed: int = 42,
+        device: str = "cpu",
     ):
         self.n_neighbors = n_neighbors
         self.n_components = n_components
@@ -161,10 +164,18 @@ class UMAP(_BaseEstimator):
         self.negative_sample_rate = negative_sample_rate
         self.random_state = random_state
         self.transform_seed = transform_seed
+        self.device = device
 
     def fit(self, X, y=None):
+        gpu = _check_device(self.device)
         X = _check_X(X)
         named = isinstance(self.init, str)
+        neighbors = None
+        # Below 3 rows there is nothing to search, and the fit says what is wrong.
+        if gpu and len(X) >= 3:
+            # One more than needed, as a row finds itself.
+            k = min(max(int(self.n_neighbors), 2), len(X))
+            neighbors = gpu.knn(X, k, metric=self.metric)
         self._model = _kanok.umap_fit(
             X,
             n_neighbors=int(self.n_neighbors),
@@ -180,6 +191,7 @@ class UMAP(_BaseEstimator):
             random_state=_seed(self.random_state),
             reproducible=self.random_state is not None,
             transform_seed=_seed(self.transform_seed),
+            neighbors=neighbors,
         )
         self.embedding_ = self._model.embedding
         self.n_features_in_ = X.shape[1]

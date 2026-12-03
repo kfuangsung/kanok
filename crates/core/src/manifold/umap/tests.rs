@@ -20,6 +20,12 @@ fn purity(y: ArrayView2<f32>, labels: &[usize]) -> f64 {
     same.count() as f64 / labels.len() as f64
 }
 
+fn exact_neighbors(x: &Array2<f64>, k: usize) -> NeighborTable {
+    let nn = knn(x.view(), k);
+    let found: Vec<(u32, f64)> = nn.indices.into_iter().zip(nn.sq_dists).collect();
+    Umap::new().neighbors(&found, k)
+}
+
 fn ring(n: usize) -> Sparse {
     Sparse::from_rows((0..n).map(|i| {
         let mut row = vec![(((i + 1) % n) as u32, 1.), (((i + n - 1) % n) as u32, 1.)];
@@ -47,7 +53,7 @@ fn curve_matches_scipy() {
 #[test]
 fn bandwidths_give_the_target_sum() {
     let (x, _) = blobs(3, 30, 5, 4., 1);
-    let nn = Umap::new().neighbors(&x, None, 14).unwrap();
+    let nn = exact_neighbors(&x, 14);
     let (sigmas, rhos) = smooth_distances(&nn, true);
     for (i, d) in nn.dists.chunks(15).enumerate() {
         assert_eq!(rhos[i], d[1]);
@@ -178,8 +184,9 @@ fn index_neighbors_give_a_similar_graph() {
     let (x, _) = blobs(5, 300, 8, 4., 6);
     let umap = Umap::new();
     let index = build_index(&x, 15, 1).unwrap();
-    let exact = umap.neighbors(&x, None, 14).unwrap();
-    let approx = umap.neighbors(&x, Some(&index), 14).unwrap();
+    let exact = exact_neighbors(&x, 14);
+    let found = approximate(&index, x.view(), &x, 14, true).unwrap();
+    let approx = umap.neighbors(&found, 14);
     let hits = exact
         .indices
         .chunks(15)
@@ -254,3 +261,35 @@ const REFERENCE_CURVES: [(f64, f64, f64, f64); 6] = [
     (2.0, 0.1, 0.5446605405999497, 0.8420554262505799),
     (0.5, 0.25, 3.7062902060178198, 1.3341672477627904),
 ];
+
+#[test]
+fn given_neighbors_give_the_same_map() {
+    let (x, _) = blobs(4, 60, 5, 8., 21);
+    for metric in [Metric::Euclidean, Metric::Cosine] {
+        let model = Umap::new()
+            .metric(metric)
+            .n_neighbors(10)
+            .n_epochs(Some(30));
+        let expected = model.fit(x.view()).unwrap();
+        let data = match metric {
+            Metric::Euclidean => x.clone(),
+            Metric::Cosine => unit_rows(x.view()).unwrap(),
+        };
+        // The row itself, more neighbors than needed, and not in order.
+        let nn = knn_query(data.view(), data.view(), 14);
+        let ids = Array2::from_shape_fn((x.nrows(), 14), |(i, j)| nn.row(i).0[13 - j]);
+        let got = model.fit_with_neighbors(x.view(), ids.view()).unwrap();
+        assert_eq!(expected.embedding, got.embedding);
+        assert_eq!(expected.rhos, got.rhos);
+    }
+    let model = Umap::new().n_neighbors(4);
+    let x = x.slice(s![..6, ..]);
+    let bad = |ids: Array2<u32>| {
+        let result = model.fit_with_neighbors(x, ids.view());
+        assert!(matches!(result, Err(KanokError::InvalidInput(_))));
+    };
+    bad(Array2::zeros((5, 3)));
+    bad(Array2::from_elem((6, 3), 6));
+    bad(Array2::from_elem((6, 5), 1)); // the same one again and again
+    bad(Array2::zeros((6, 0)));
+}

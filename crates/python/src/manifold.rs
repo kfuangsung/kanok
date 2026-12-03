@@ -3,7 +3,7 @@
 
 use kanok_core::manifold::{Metric, Tsne, TsneInit, TsneMethod, Umap, UmapInit, UmapModel};
 use numpy::ndarray::Array1;
-use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike2};
+use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike2, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -174,12 +174,14 @@ impl PyUmapModel {
     }
 }
 
-/// Runs UMAP. ``init_array`` overrides ``init``.
+/// Runs UMAP. ``init_array`` overrides ``init``; ``neighbors`` lists each row's nearest rows
+/// if they are known.
 #[pyfunction]
 #[pyo3(signature = (
     x, n_neighbors = 15, n_components = 2, metric = "euclidean", n_epochs = None,
     learning_rate = 1.0, init = "spectral", init_array = None, min_dist = 0.1, spread = 1.0,
     negative_sample_rate = 5, random_state = 0, reproducible = true, transform_seed = 42,
+    neighbors = None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn umap_fit(
@@ -198,6 +200,7 @@ pub fn umap_fit(
     random_state: u64,
     reproducible: bool,
     transform_seed: u64,
+    neighbors: Option<PyReadonlyArray2<'_, u32>>,
 ) -> PyResult<PyUmapModel> {
     let init = match (init_array, init) {
         (Some(y), _) => UmapInit::Array(y.as_array().to_owned()),
@@ -224,6 +227,12 @@ pub fn umap_fit(
         .reproducible(reproducible)
         .transform_seed(transform_seed);
     let x = x.as_array();
-    let inner = py.detach(|| umap.fit(x)).map_err(value_error)?;
+    let ids = neighbors.as_ref().map(|ids| ids.as_array());
+    let inner = py
+        .detach(|| match ids {
+            Some(ids) => umap.fit_with_neighbors(x, ids),
+            None => umap.fit(x),
+        })
+        .map_err(value_error)?;
     Ok(PyUmapModel { inner })
 }
