@@ -1,6 +1,7 @@
 """Lai Kanok: fast retrieval and classic ML algorithms, written from scratch in Rust."""
 
 from kanok._kanok import BM25, CosineIndex, HNSW, __version__
+from kanok.bayes_opt import BayesianOptimizer
 from kanok.cluster import KMeans
 from kanok.decomposition import PCA
 from kanok.ensemble import (
@@ -17,6 +18,7 @@ from kanok.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 __all__ = [
     "BM25",
+    "BayesianOptimizer",
     "CosineIndex",
     "DecisionTreeClassifier",
     "DecisionTreeRegressor",
