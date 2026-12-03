@@ -14,7 +14,14 @@ import numbers
 import numpy as np
 
 from kanok import _kanok
-from kanok._base import _BaseEstimator, _check_sample_weight, _check_X, _seed, _TransformerMixin
+from kanok._base import (
+    _BaseEstimator,
+    _check_device,
+    _check_sample_weight,
+    _check_X,
+    _seed,
+    _TransformerMixin,
+)
 
 __all__ = ["KMeans"]
 
@@ -32,6 +39,9 @@ class KMeans(_TransformerMixin, _BaseEstimator):
         tol: stop when the centers move less than this, relative to the mean
             feature variance (default 1e-4).
         random_state: seed; ``None`` draws one from NumPy's global RNG.
+        device: ``"cpu"``, or ``"cuda"`` to fit on the GPU (needs ``kanok-gpu``; the
+            other methods stay on the CPU). From the same starting centers the fit is the
+            same; k-means++ may pick others, as its distances are rounded to float32.
     """
 
     _estimator_type = "clusterer"
@@ -47,6 +57,7 @@ class KMeans(_TransformerMixin, _BaseEstimator):
         max_iter: int = 300,
         tol: float = 1e-4,
         random_state=None,
+        device: str = "cpu",
     ):
         self.n_clusters = n_clusters
         self.init = init
@@ -54,8 +65,10 @@ class KMeans(_TransformerMixin, _BaseEstimator):
         self.max_iter = max_iter
         self.tol = tol
         self.random_state = random_state
+        self.device = device
 
     def fit(self, X, y=None, sample_weight=None):
+        gpu = _check_device(self.device)
         X = _check_X(X)
         init = self.init
         if not isinstance(init, str):
@@ -66,7 +79,7 @@ class KMeans(_TransformerMixin, _BaseEstimator):
             n_init = int(self.n_init)
         else:
             raise ValueError(f'n_init must be "auto" or an int >= 1, got {self.n_init!r}')
-        model = _kanok.kmeans_fit(
+        model = (gpu or _kanok).kmeans_fit(
             X,
             n_clusters=int(self.n_clusters),
             init=init,
@@ -76,6 +89,8 @@ class KMeans(_TransformerMixin, _BaseEstimator):
             random_state=_seed(self.random_state),
             sample_weight=_check_sample_weight(sample_weight, X.shape[0]),
         )
+        if gpu:
+            model = _kanok.KMeansModel(*model)
         self._model = model
         self.cluster_centers_ = model.centers
         self.labels_ = model.labels

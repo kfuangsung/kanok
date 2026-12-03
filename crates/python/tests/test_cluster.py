@@ -114,3 +114,14 @@ def test_errors(blobs):
         kanok.KMeans(2).fit(np.where(X > 5, np.nan, X))
     with pytest.raises(ValueError, match="features"):
         kanok.KMeans(2, random_state=0).fit(X).predict(X[:, :3])
+
+
+def test_device():
+    X = np.arange(20.0).reshape(10, 2)
+    with pytest.raises(ValueError, match="device"):
+        kanok.KMeans(2, device="tpu").fit(X)
+    try:
+        import kanok_gpu  # noqa: F401
+    except ImportError:
+        with pytest.raises(ImportError, match="pip install kanok-gpu"):
+            kanok.KMeans(2, device="cuda").fit(X)

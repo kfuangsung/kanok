@@ -68,3 +68,39 @@ def test_errors(data):
         index.add(np.full((1, 48), np.nan))
     with pytest.raises(ValueError):
         kanok.CosineIndex(x[0], device="cuda")
+
+
+def test_kmeans_matches_kanok(data):
+    x, _ = data
+    w = np.random.default_rng(2).random(len(x))
+    for weight in (None, w):
+        for init in (x[:30].astype(float), x[:200].astype(float)):
+            args = dict(n_clusters=len(init), init=init, max_iter=20, tol=0)
+            cpu = kanok.KMeans(**args).fit(x, sample_weight=weight)
+            gpu = kanok.KMeans(**args, device="cuda").fit(x, sample_weight=weight)
+            np.testing.assert_array_equal(cpu.labels_, gpu.labels_)
+            np.testing.assert_allclose(cpu.cluster_centers_, gpu.cluster_centers_, atol=1e-10)
+            assert cpu.n_iter_ == gpu.n_iter_
+            np.testing.assert_array_equal(gpu.predict(x[:100]), cpu.predict(x[:100]))
+            assert gpu.transform(x[:10]).shape == (10, len(init))
+    for init in ("k-means++", "random"):
+        cpu = kanok.KMeans(20, init=init, random_state=0).fit(x)
+        gpu = kanok.KMeans(20, init=init, random_state=0, device="cuda").fit(x)
+        assert gpu.inertia_ == pytest.approx(cpu.inertia_, rel=0.01)
+
+
+def test_pca_matches_kanok(data):
+    rng = np.random.default_rng(3)
+    for shape in ((3_000, 200), (300, 2_000)):
+        x = rng.standard_normal(shape) * 0.9 ** np.arange(shape[1]) + 2
+        cpu = kanok.PCA(10, svd_solver="full", whiten=True).fit(x)
+        gpu = kanok.PCA(10, whiten=True, random_state=0, device="cuda").fit(x)
+        np.testing.assert_allclose(gpu.singular_values_, cpu.singular_values_, rtol=1e-4)
+        np.testing.assert_allclose(gpu.components_, cpu.components_, atol=1e-2)
+        np.testing.assert_allclose(gpu.explained_variance_ratio_, cpu.explained_variance_ratio_, rtol=1e-3)
+        assert gpu.noise_variance_ == pytest.approx(cpu.noise_variance_, rel=1e-3)
+        assert gpu.transform(x).shape == (shape[0], 10)
+    with pytest.raises(ValueError, match="randomized"):
+        kanok.PCA(2, svd_solver="full", device="cuda").fit(x)
+    with pytest.raises(ValueError):
+        kanok.PCA(0.5, device="cuda").fit(x)

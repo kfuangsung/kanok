@@ -114,3 +114,14 @@ def test_errors():
         kanok.PCA().fit(np.where(X > 4, np.nan, X))
     with pytest.raises(ValueError, match="features"):
         kanok.PCA(2).fit(X).transform(X[:, :3])
+
+
+def test_device():
+    X = np.arange(20.0).reshape(10, 2)
+    with pytest.raises(ValueError, match="device"):
+        kanok.PCA(2, device="tpu").fit(X)
+    try:
+        import kanok_gpu  # noqa: F401
+    except ImportError:
+        with pytest.raises(ImportError, match="pip install kanok-gpu"):
+            kanok.PCA(2, device="cuda").fit(X)

@@ -26,9 +26,16 @@ def _find_tileiras() -> None:
 
 _find_tileiras()
 
-from kanok_gpu._kanok_gpu import FlatIndex, __version__, gemm, is_available  # noqa: E402
+from kanok_gpu._kanok_gpu import (  # noqa: E402
+    FlatIndex,
+    __version__,
+    gemm,
+    is_available,
+    kmeans_fit,
+    pca_fit,
+)
 
-__all__ = ["CosineIndex", "FlatIndex", "__version__", "gemm", "is_available"]
+__all__ = ["CosineIndex", "FlatIndex", "__version__", "gemm", "is_available", "kmeans_fit", "pca_fit"]
 
 
 class CosineIndex(FlatIndex):

@@ -3,7 +3,8 @@
 
 use kanok_core::cluster::{KMeans, KMeansInit, KMeansModel, NInit};
 use numpy::{
-    AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike1, PyArrayLike2, PyReadonlyArray2,
+    AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike1, PyArrayLike2, PyReadonlyArray1,
+    PyReadonlyArray2,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -20,6 +21,24 @@ pub struct PyKMeansModel {
 
 #[pymethods]
 impl PyKMeansModel {
+    /// A model fitted elsewhere (by ``kanok_gpu``).
+    #[new]
+    fn new(
+        centers: PyReadonlyArray2<f64>,
+        labels: PyReadonlyArray1<i32>,
+        inertia: f64,
+        n_iter: usize,
+    ) -> Self {
+        Self {
+            inner: KMeansModel {
+                centers: centers.as_array().to_owned(),
+                labels: labels.as_array().mapv(|l| l as usize),
+                inertia,
+                n_iter,
+            },
+        }
+    }
+
     #[getter]
     fn centers<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.inner.centers.clone().into_pyarray(py)

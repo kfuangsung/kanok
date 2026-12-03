@@ -1,6 +1,6 @@
 use super::*;
 use crate::linear_model::testdata::uniform;
-use approx::assert_abs_diff_eq;
+use approx::{assert_abs_diff_eq, assert_relative_eq};
 use ndarray::array;
 
 /// `per` points around each of `centers` (spread ±0.5).
@@ -126,4 +126,98 @@ fn errors() {
     );
     let m = KMeans::new(1).fit(x.view()).unwrap();
     assert!(m.predict(array![[1.]].view()).is_err());
+}
+
+/// Distances in single precision, unsure about every second row.
+#[derive(Default)]
+struct SinglePrecision {
+    x: Array2<f32>,
+    w: Array1<f64>,
+    closest: Array1<f32>,
+}
+
+impl SinglePrecision {
+    fn to(&self, point: ArrayView1<f64>) -> Array1<f32> {
+        let point = point.mapv(|v| v as f32);
+        let distance = |x: ArrayView1<f32>| (&x - &point).mapv(|v| v * v).sum();
+        Array1::from_iter(self.x.rows().into_iter().map(distance))
+    }
+}
+
+impl Device for SinglePrecision {
+    type Error = KanokError;
+
+    fn load(&mut self, x: ArrayView2<f64>, w: ArrayView1<f64>) -> Result<(), KanokError> {
+        self.x = x.mapv(|v| v as f32);
+        self.w = w.to_owned();
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), KanokError> {
+        self.closest = Array1::from_elem(self.x.nrows(), f32::INFINITY);
+        Ok(())
+    }
+
+    fn potentials(&mut self, points: ArrayView2<f64>) -> Result<Vec<f64>, KanokError> {
+        let potential = |p| {
+            let d = self.to(p);
+            let parts = d.iter().zip(&self.closest).zip(&self.w);
+            parts.map(|((a, b), w)| f64::from(a.min(*b)) * w).sum()
+        };
+        Ok(points.rows().into_iter().map(potential).collect())
+    }
+
+    fn add(&mut self, point: ArrayView1<f64>, closest: &mut [f64]) -> Result<(), KanokError> {
+        let d = self.to(point);
+        self.closest.zip_mut_with(&d, |a, b| *a = a.min(*b));
+        for (c, v) in closest.iter_mut().zip(&self.closest) {
+            *c = f64::from(*v);
+        }
+        Ok(())
+    }
+
+    fn nearest(&mut self, centers: ArrayView2<f64>, labels: &mut [i32]) -> Result<(), KanokError> {
+        let centers = centers.mapv(|v| v as f32);
+        for (i, (label, x)) in labels.iter_mut().zip(self.x.rows()).enumerate() {
+            let mut best = (f32::INFINITY, -1);
+            for (j, c) in centers.rows().into_iter().enumerate() {
+                let dist = c.dot(&c) - 2. * x.dot(&c);
+                if dist < best.0 {
+                    best = (dist, j as i32);
+                }
+            }
+            *label = if i % 2 == 0 { -1 } else { best.1 };
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn on_a_device_gives_the_same_fit() {
+    let mut rng = Rng::new(5);
+    let x = Array2::from_shape_simple_fn((700, 6), || rng.normal() + 3.);
+    let mut weights = Array1::from_shape_simple_fn(700, || rng.next_f64());
+    weights.slice_mut(s![..40]).fill(0.);
+    // Two starting centers far away: their clusters are empty at first.
+    let mut init = x.slice(s![..12, ..]).to_owned();
+    init.slice_mut(s![..2, ..]).fill(1e3);
+    for w in [None, Some(weights.view())] {
+        for model in [
+            KMeans::new(12)
+                .init(KMeansInit::Given(init.clone()))
+                .tol(0.),
+            KMeans::new(9).random_state(3),
+            KMeans::new(5)
+                .init(KMeansInit::Random)
+                .n_init(NInit::Count(4)),
+        ] {
+            let cpu = model.fit_weighted(x.view(), w).unwrap();
+            let mut device = SinglePrecision::default();
+            let other = model.fit_on(x.view(), w, &mut device).unwrap();
+            assert_eq!(cpu.labels, other.labels);
+            assert_eq!(cpu.n_iter, other.n_iter);
+            assert_abs_diff_eq!(cpu.centers, other.centers, epsilon = 1e-10);
+            assert_relative_eq!(cpu.inertia, other.inertia, max_relative = 1e-12);
+        }
+    }
 }

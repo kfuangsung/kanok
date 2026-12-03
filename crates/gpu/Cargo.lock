@@ -943,6 +943,7 @@ dependencies = [
 name = "kanok-gpu-python"
 version = "0.7.0"
 dependencies = [
+ "kanok-core",
  "kanok-gpu",
  "numpy",
  "pyo3",

@@ -26,3 +26,7 @@ pub(crate) fn upload_vec(x: Vec<f32>) -> Result<Tensor<f32>, GpuError> {
         .sync()
         .map_err(GpuError::device)
 }
+
+pub(crate) fn upload_vec_2d(x: Vec<f32>, [n, d]: [usize; 2]) -> Result<Tensor<f32>, GpuError> {
+    upload_vec(x)?.reshape(&[n, d]).map_err(GpuError::device)
+}
