@@ -9,6 +9,7 @@ pub mod gaussian_process;
 mod linalg;
 pub mod linear_model;
 pub mod manifold;
+mod metric;
 mod neighbors;
 pub mod optim;
 pub mod random_projection;
@@ -19,3 +20,4 @@ pub mod tree;
 mod validate;
 
 pub use error::KanokError;
+pub use metric::Metric;

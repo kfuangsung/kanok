@@ -1,8 +1,9 @@
-//! t-SNE binding: fits in Rust, returns the fitted attributes. The estimator
-//! lives in Python (`kanok/manifold.py`).
+//! t-SNE and UMAP bindings: fit in Rust, return the fitted attributes. The
+//! estimators live in Python (`kanok/manifold.py`).
 
-use kanok_core::manifold::{Metric, Tsne, TsneInit, TsneMethod};
-use numpy::{AllowTypeChange, IntoPyArray, PyArray2, PyArrayLike2};
+use kanok_core::manifold::{Metric, Tsne, TsneInit, TsneMethod, Umap, UmapInit, UmapModel};
+use numpy::ndarray::Array1;
+use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -11,7 +12,7 @@ use crate::value_error;
 
 type X<'py> = PyArrayLike2<'py, f64, AllowTypeChange>;
 
-fn metric(name: &str) -> PyResult<Metric> {
+pub(crate) fn metric(name: &str) -> PyResult<Metric> {
     match name {
         "euclidean" => Ok(Metric::Euclidean),
         "cosine" => Ok(Metric::Cosine),
@@ -112,4 +113,117 @@ pub fn tsne_objective<'py>(
         .angle(angle);
     let (kl, grad) = py.detach(|| tsne.objective(x, y)).map_err(value_error)?;
     Ok((kl, grad.into_pyarray(py)))
+}
+
+/// A fitted UMAP map.
+#[pyclass(name = "UmapModel", module = "kanok._kanok", frozen)]
+pub struct PyUmapModel {
+    inner: UmapModel,
+}
+
+#[pymethods]
+impl PyUmapModel {
+    #[getter]
+    fn embedding<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        self.inner.embedding.clone().into_pyarray(py)
+    }
+
+    /// The graph in CSR form: ``(data, indices, indptr)``.
+    #[allow(clippy::type_complexity)]
+    fn graph<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> (
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<i32>>,
+        Bound<'py, PyArray1<i64>>,
+    ) {
+        let g = &self.inner.graph;
+        (
+            g.values.clone().into_pyarray(py),
+            Array1::from_iter(g.columns.iter().map(|&c| c as i32)).into_pyarray(py),
+            Array1::from_iter(g.starts.iter().map(|&s| s as i64)).into_pyarray(py),
+        )
+    }
+
+    #[getter]
+    fn sigmas<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.sigmas.clone().into_pyarray(py)
+    }
+
+    #[getter]
+    fn rhos<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        self.inner.rhos.clone().into_pyarray(py)
+    }
+
+    /// Curve parameters of the map's similarity ``1 / (1 + a d^(2b))``.
+    #[getter]
+    fn ab(&self) -> (f64, f64) {
+        (self.inner.a, self.inner.b)
+    }
+
+    #[getter]
+    fn n_neighbors(&self) -> usize {
+        self.inner.n_neighbors
+    }
+
+    fn transform<'py>(&self, py: Python<'py>, x: X<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        let x = x.as_array();
+        let y = py.detach(|| self.inner.transform(x)).map_err(value_error)?;
+        Ok(y.into_pyarray(py))
+    }
+}
+
+/// Runs UMAP. ``init_array`` overrides ``init``.
+#[pyfunction]
+#[pyo3(signature = (
+    x, n_neighbors = 15, n_components = 2, metric = "euclidean", n_epochs = None,
+    learning_rate = 1.0, init = "spectral", init_array = None, min_dist = 0.1, spread = 1.0,
+    negative_sample_rate = 5, random_state = 0, reproducible = true, transform_seed = 42,
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn umap_fit(
+    py: Python<'_>,
+    x: X<'_>,
+    n_neighbors: usize,
+    n_components: usize,
+    metric: &str,
+    n_epochs: Option<usize>,
+    learning_rate: f64,
+    init: &str,
+    init_array: Option<X<'_>>,
+    min_dist: f64,
+    spread: f64,
+    negative_sample_rate: usize,
+    random_state: u64,
+    reproducible: bool,
+    transform_seed: u64,
+) -> PyResult<PyUmapModel> {
+    let init = match (init_array, init) {
+        (Some(y), _) => UmapInit::Array(y.as_array().to_owned()),
+        (None, "spectral") => UmapInit::Spectral,
+        (None, "pca") => UmapInit::Pca,
+        (None, "random") => UmapInit::Random,
+        (None, other) => {
+            return Err(PyValueError::new_err(format!(
+                "init must be \"spectral\", \"pca\", \"random\" or an array, got {other:?}"
+            )));
+        }
+    };
+    let umap = Umap::new()
+        .n_neighbors(n_neighbors)
+        .n_components(n_components)
+        .metric(self::metric(metric)?)
+        .n_epochs(n_epochs)
+        .learning_rate(learning_rate)
+        .init(init)
+        .min_dist(min_dist)
+        .spread(spread)
+        .negative_sample_rate(negative_sample_rate)
+        .random_state(random_state)
+        .reproducible(reproducible)
+        .transform_seed(transform_seed);
+    let x = x.as_array();
+    let inner = py.detach(|| umap.fit(x)).map_err(value_error)?;
+    Ok(PyUmapModel { inner })
 }

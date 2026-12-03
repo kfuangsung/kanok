@@ -39,7 +39,6 @@ pub(crate) fn knn(x: ArrayView2<f64>, k: usize) -> Neighbors {
 }
 
 /// The `k` nearest rows of `data` for each row of `queries` (`k ≤ n`).
-#[allow(dead_code)] // used by UMAP
 pub(crate) fn knn_query(queries: ArrayView2<f64>, data: ArrayView2<f64>, k: usize) -> Neighbors {
     debug_assert!(k <= data.nrows());
     search(queries, data, k, false)

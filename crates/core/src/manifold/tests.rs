@@ -123,7 +123,7 @@ fn barnes_hut_gradient_matches_the_exact_one_at_angle_zero() {
     let (x, _) = blobs(3, 30, 5, 4);
     let sparse = joint_sparse(x.view(), 89, 10., Metric::Euclidean);
     let dense = joint_dense(x.view(), 10., Metric::Euclidean);
-    fn compare<const D: usize>(sparse: &super::tsne::Sparse, dense: &[f64], angle: f64) -> f64 {
+    fn compare<const D: usize>(sparse: &Sparse, dense: &[f64], angle: f64) -> f64 {
         let y = random_map(90, D, 5);
         let dof = (D as f64 - 1.).max(1.);
         let (mut a, mut b) = (vec![0.; 90 * D], vec![0.; 90 * D]);

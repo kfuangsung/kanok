@@ -1,6 +1,7 @@
 """Maps of high-dimensional data, computed in Rust.
 
-``TSNE`` has scikit-learn's parameters, defaults and optimizer.
+``TSNE`` has scikit-learn's parameters, defaults and optimizer; ``UMAP`` has
+umap-learn's parameters and defaults, for the subset listed there.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import numpy as np
 from kanok import _kanok
 from kanok._base import _BaseEstimator, _check_X, _seed
 
-__all__ = ["TSNE"]
+__all__ = ["TSNE", "UMAP"]
 
 
 class TSNE(_BaseEstimator):
@@ -105,3 +106,103 @@ class TSNE(_BaseEstimator):
     def get_feature_names_out(self, input_features=None) -> np.ndarray:
         self._check_is_fitted()
         return np.asarray([f"tsne{i}" for i in range(self.embedding_.shape[1])], dtype=object)
+
+
+class UMAP(_BaseEstimator):
+    """UMAP: a map that keeps each row's neighbors close, and can place new rows.
+
+    Follows umap-learn's defaults and its classic layout. Rows beyond 10,000 get
+    their neighbors from an approximate index (HNSW).
+
+    Args:
+        n_neighbors: neighborhood size, counting the row itself; small values show
+            fine detail, large ones the overall shape.
+        n_components: dimensions of the map.
+        metric: ``"euclidean"`` or ``"cosine"``.
+        n_epochs: passes over the neighbor graph; ``None`` means 500 up to 10,000
+            rows and 200 above.
+        learning_rate: initial step size.
+        init: ``"spectral"``, ``"pca"``, ``"random"`` or an ``(n_samples,
+            n_components)`` array.
+        min_dist: how close points may lie in the map.
+        spread: scale of the map; at least ``min_dist``.
+        negative_sample_rate: random pushes per pull.
+        random_state: seed. With ``None`` all threads move points at once, which is
+            faster and not reproducible; with a seed one thread does.
+        transform_seed: seed for ``transform``.
+    """
+
+    _fitted_attr = "embedding_"
+    _requires_y = False
+
+    def __init__(
+        self,
+        n_neighbors: int = 15,
+        n_components: int = 2,
+        *,
+        metric: str = "euclidean",
+        n_epochs: int | None = None,
+        learning_rate: float = 1.0,
+        init="spectral",
+        min_dist: float = 0.1,
+        spread: float = 1.0,
+        negative_sample_rate: int = 5,
+        random_state=None,
+        transform_seed: int = 42,
+    ):
+        self.n_neighbors = n_neighbors
+        self.n_components = n_components
+        self.metric = metric
+        self.n_epochs = n_epochs
+        self.learning_rate = learning_rate
+        self.init = init
+        self.min_dist = min_dist
+        self.spread = spread
+        self.negative_sample_rate = negative_sample_rate
+        self.random_state = random_state
+        self.transform_seed = transform_seed
+
+    def fit(self, X, y=None):
+        X = _check_X(X)
+        named = isinstance(self.init, str)
+        self._model = _kanok.umap_fit(
+            X,
+            n_neighbors=int(self.n_neighbors),
+            n_components=int(self.n_components),
+            metric=self.metric,
+            n_epochs=None if self.n_epochs is None else int(self.n_epochs),
+            learning_rate=float(self.learning_rate),
+            init=self.init if named else "spectral",
+            init_array=None if named else _check_X(self.init),
+            min_dist=float(self.min_dist),
+            spread=float(self.spread),
+            negative_sample_rate=int(self.negative_sample_rate),
+            random_state=_seed(self.random_state),
+            reproducible=self.random_state is not None,
+            transform_seed=_seed(self.transform_seed),
+        )
+        self.embedding_ = self._model.embedding
+        self.n_features_in_ = X.shape[1]
+        return self
+
+    def fit_transform(self, X, y=None) -> np.ndarray:
+        """Fit and return the map, shape ``(n_samples, n_components)``."""
+        return self.fit(X, y).embedding_
+
+    def transform(self, X) -> np.ndarray:
+        """Place new rows on the fitted map (the fitted ``X`` gives ``embedding_``)."""
+        self._check_is_fitted()
+        return self._model.transform(_check_X(X))
+
+    @property
+    def graph_(self):
+        """The fuzzy neighbor graph as a SciPy CSR matrix (needs SciPy)."""
+        self._check_is_fitted()
+        from scipy.sparse import csr_matrix
+
+        n = len(self.embedding_)
+        return csr_matrix(self._model.graph(), shape=(n, n))
+
+    def get_feature_names_out(self, input_features=None) -> np.ndarray:
+        self._check_is_fitted()
+        return np.asarray([f"umap{i}" for i in range(self.embedding_.shape[1])], dtype=object)

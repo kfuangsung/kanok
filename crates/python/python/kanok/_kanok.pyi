@@ -30,10 +30,10 @@ class CosineIndex:
     def __len__(self) -> int: ...
 
 class HNSW:
-    """HNSW approximate nearest-neighbor search over cosine similarity."""
+    """HNSW approximate nearest-neighbor search (cosine or Euclidean)."""
 
-    def __init__(self, dim: int, m: int = 16, ef_construction: int = 200, seed: int = 42) -> None: ...
-    def add(self, embeddings: npt.ArrayLike) -> None: ...
+    def __init__(self, dim: int, m: int = 16, ef_construction: int = 200, seed: int = 42, metric: str = "cosine") -> None: ...
+    def add(self, embeddings: npt.ArrayLike, parallel: bool = False) -> None: ...
     def search(
         self, queries: npt.ArrayLike, k: int, ef: int = 50
     ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float32]]: ...
@@ -218,7 +218,7 @@ def pca_fit(
     random_state: int = 0,
 ) -> dict[str, Any]: ...
 
-# t-SNE: functions behind kanok.manifold.
+# t-SNE and UMAP: functions behind kanok.manifold.
 def tsne_fit(
     x: npt.ArrayLike,
     n_components: int = 2,
@@ -243,6 +243,32 @@ def tsne_objective(
     method: str = "barnes_hut",
     angle: float = 0.5,
 ) -> tuple[float, npt.NDArray[np.float64]]: ...
+
+class UmapModel:
+    embedding: npt.NDArray[np.float32]
+    sigmas: npt.NDArray[np.float64]
+    rhos: npt.NDArray[np.float64]
+    ab: tuple[float, float]
+    n_neighbors: int
+    def graph(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int32], npt.NDArray[np.int64]]: ...
+    def transform(self, x: npt.ArrayLike) -> npt.NDArray[np.float32]: ...
+
+def umap_fit(
+    x: npt.ArrayLike,
+    n_neighbors: int = 15,
+    n_components: int = 2,
+    metric: str = "euclidean",
+    n_epochs: int | None = None,
+    learning_rate: float = 1.0,
+    init: str = "spectral",
+    init_array: npt.ArrayLike | None = None,
+    min_dist: float = 0.1,
+    spread: float = 1.0,
+    negative_sample_rate: int = 5,
+    random_state: int = 0,
+    reproducible: bool = True,
+    transform_seed: int = 42,
+) -> UmapModel: ...
 
 # Random projections: fit function behind kanok.random_projection.
 class RandomProjection:

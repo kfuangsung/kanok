@@ -1,5 +1,5 @@
 //! HNSW (Hierarchical Navigable Small World) approximate nearest-neighbor
-//! search over cosine similarity.
+//! search under cosine similarity or Euclidean distance.
 //!
 //! Follows Malkov & Yashunin (2016), "Efficient and robust approximate nearest
 //! neighbor search using Hierarchical Navigable Small World graphs":
@@ -8,9 +8,11 @@
 //! greedily from the sparse top layer, then does a best-first search with a
 //! candidate list of size `ef` on layer 0.
 //!
-//! Vectors are L2-normalized on insert, and the distance used internally is
-//! `-dot(q, x)`: smaller is closer, and the reported score `dot(q, x)` is the
-//! cosine similarity, comparable with [`super::CosineIndex`].
+//! With [`Metric::Cosine`] (the default) vectors are L2-normalized on insert, and
+//! the distance used internally is `-dot(q, x)`: smaller is closer, and the
+//! reported score `dot(q, x)` is the cosine similarity, comparable with
+//! [`super::CosineIndex`]. With [`Metric::Euclidean`] the squared distance is used
+//! internally and the reported score is the distance.
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
@@ -18,11 +20,18 @@ use std::collections::BinaryHeap;
 use ndarray::{ArrayView1, ArrayView2};
 use rayon::prelude::*;
 
-use super::vector::{dot, normalize};
-use crate::KanokError;
+use super::vector::{dot, normalize, sq_l2};
+use crate::{KanokError, Metric};
 
 /// Highest layer a node can be assigned to (only reached with absurd luck).
 const MAX_LEVEL: usize = 32;
+
+/// Nodes inserted one by one before [`Hnsw::add_parallel`] starts batching.
+const MIN_PARALLEL: usize = 256;
+/// A batch is at most this fraction of the graph it searches...
+const BATCH_FRACTION: usize = 16;
+/// ...and at most this many rows.
+const MAX_BATCH: usize = 4096;
 
 /// Builder for [`Hnsw`].
 #[derive(Debug, Clone)]
@@ -30,6 +39,7 @@ pub struct HnswBuilder {
     m: usize,
     ef_construction: usize,
     seed: u64,
+    metric: Metric,
 }
 
 impl Default for HnswBuilder {
@@ -38,6 +48,7 @@ impl Default for HnswBuilder {
             m: 16,
             ef_construction: 200,
             seed: 42,
+            metric: Metric::Cosine,
         }
     }
 }
@@ -61,6 +72,12 @@ impl HnswBuilder {
         self
     }
 
+    /// Default [`Metric::Cosine`].
+    pub fn metric(mut self, metric: Metric) -> Self {
+        self.metric = metric;
+        self
+    }
+
     pub fn build(self, dim: usize) -> Result<Hnsw, KanokError> {
         if dim == 0 {
             return Err(KanokError::InvalidParameter("dim must be > 0".into()));
@@ -75,6 +92,7 @@ impl HnswBuilder {
         }
         Ok(Hnsw {
             dim,
+            metric: self.metric,
             m: self.m,
             m0: 2 * self.m,
             ef_construction: self.ef_construction,
@@ -92,12 +110,13 @@ impl HnswBuilder {
 #[derive(Debug, Clone)]
 pub struct Hnsw {
     dim: usize,
+    metric: Metric,
     m: usize,
     m0: usize,
     ef_construction: usize,
     /// `mL` in the paper: a node's level is `floor(-ln(U) * mL)`.
     level_mult: f64,
-    /// Row-major normalized vectors.
+    /// Row-major; normalized under the cosine metric.
     vectors: Vec<f32>,
     /// `links[node][layer]` = neighbor ids of `node` on `layer`.
     links: Vec<Vec<Vec<u32>>>,
@@ -113,6 +132,10 @@ impl Hnsw {
 
     pub fn dim(&self) -> usize {
         self.dim
+    }
+
+    pub fn metric(&self) -> Metric {
+        self.metric
     }
 
     pub fn len(&self) -> usize {
@@ -137,14 +160,133 @@ impl Hnsw {
         let mut v = vec![0f32; self.dim];
         for row in embeddings.rows() {
             v.iter_mut().zip(row.iter()).for_each(|(d, s)| *d = *s);
-            normalize(&mut v);
+            self.prepare(&mut v);
             self.insert(&v, &mut visited);
         }
         Ok(())
     }
 
-    /// The approximate `k` most similar vectors as `(id, cosine similarity)`,
-    /// best first. `ef` (raised to at least `k`) trades speed for recall.
+    /// [`Self::add`] on all cores: rows are inserted in batches, each batch searching
+    /// the graph as it was before the batch.
+    ///
+    /// The graph doesn't depend on the number of threads, but it differs from the one
+    /// `add` builds: rows of a batch don't link to each other. Batches stay small
+    /// relative to the graph, so little recall is lost.
+    pub fn add_parallel(&mut self, embeddings: ArrayView2<f32>) -> Result<(), KanokError> {
+        check_dim(self.dim, embeddings.ncols())?;
+        let (start, n) = (self.len(), embeddings.nrows());
+        if start + n > u32::MAX as usize {
+            return Err(KanokError::InvalidParameter(
+                "index holds at most u32::MAX vectors".into(),
+            ));
+        }
+        let mut new = embeddings.as_standard_layout().into_owned();
+        new.axis_iter_mut(ndarray::Axis(0))
+            .into_par_iter()
+            .for_each(|mut v| self.prepare(v.as_slice_mut().expect("standard layout")));
+        let row = |i: usize| new.row(i).to_slice().expect("standard layout");
+        self.vectors.reserve(new.len());
+        self.links.reserve(n);
+        let mut visited = Visited::new(start + n);
+        let mut next = 0;
+        let mut pending: Option<usize> = None;
+        while next < n {
+            if self.len() < MIN_PARALLEL {
+                let level = pending.take().unwrap_or_else(|| self.random_level());
+                self.insert_at(row(next), level, &mut visited);
+                next += 1;
+                continue;
+            }
+            let size = (self.len() / BATCH_FRACTION)
+                .clamp(1, MAX_BATCH)
+                .min(n - next);
+            let mut levels = Vec::with_capacity(size);
+            while levels.len() < size {
+                let level = pending.take().unwrap_or_else(|| self.random_level());
+                if level > self.max_level {
+                    pending = Some(level);
+                    break;
+                }
+                levels.push(level);
+            }
+            self.insert_batch(
+                &(next..next + levels.len()).map(row).collect::<Vec<_>>(),
+                &levels,
+            );
+            next += levels.len();
+            // A new top layer changes the entry point, so its node goes in alone.
+            if let Some(level) = pending.take() {
+                self.insert_at(row(next), level, &mut visited);
+                next += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Inserts nodes that live on existing layers only.
+    fn insert_batch(&mut self, rows: &[&[f32]], levels: &[usize]) {
+        let Some(entry) = self.entry else {
+            unreachable!("a batch follows sequential inserts")
+        };
+        let first = self.len() as u32;
+        // Links of each new node, one list per layer.
+        let new_links: Vec<Vec<Vec<u32>>> = rows
+            .par_iter()
+            .zip(levels)
+            .map_init(
+                || Visited::new(self.len()),
+                |visited, (v, &level)| {
+                    let mut eps = vec![self.cand(v, entry)];
+                    for layer in (level + 1..=self.max_level).rev() {
+                        eps = self.search_layer(v, &eps, 1, layer, visited);
+                    }
+                    let mut lists = vec![Vec::new(); level + 1];
+                    for layer in (0..=level).rev() {
+                        let found =
+                            self.search_layer(v, &eps, self.ef_construction, layer, visited);
+                        lists[layer] = self.select_neighbors(&found, self.m);
+                        eps = found;
+                    }
+                    lists
+                },
+            )
+            .collect();
+
+        let mut back: Vec<(u32, u32, u32)> = Vec::new(); // (layer, node, new neighbor)
+        for (i, lists) in new_links.iter().enumerate() {
+            for (layer, list) in lists.iter().enumerate() {
+                back.extend(list.iter().map(|&nb| (layer as u32, nb, first + i as u32)));
+            }
+        }
+        back.par_sort_unstable();
+        for v in rows {
+            self.vectors.extend_from_slice(v);
+        }
+        self.links.extend(new_links);
+
+        let groups: Vec<&[(u32, u32, u32)]> =
+            back.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)).collect();
+        let lists: Vec<Vec<u32>> = groups
+            .par_iter()
+            .map(|group| {
+                let (layer, node) = (group[0].0 as usize, group[0].1);
+                let mut list = self.links[node as usize][layer].clone();
+                list.extend(group.iter().map(|g| g.2));
+                let cap = self.max_links(layer);
+                if list.len() > cap {
+                    self.pruned(node, &list, cap)
+                } else {
+                    list
+                }
+            })
+            .collect();
+        for (group, list) in groups.iter().zip(lists) {
+            self.links[group[0].1 as usize][group[0].0 as usize] = list;
+        }
+    }
+
+    /// The approximate `k` nearest vectors as `(id, score)`, best first. The score is
+    /// the cosine similarity, or the distance under [`Metric::Euclidean`]. `ef` (raised to at least `k`) trades speed for recall.
     pub fn search(
         &self,
         query: ArrayView1<f32>,
@@ -188,7 +330,7 @@ impl Hnsw {
             return Vec::new();
         }
         let mut q = query.to_vec();
-        normalize(&mut q);
+        self.prepare(&mut q);
 
         let mut eps = vec![self.cand(&q, entry)];
         for layer in (1..=self.max_level).rev() {
@@ -197,14 +339,18 @@ impl Hnsw {
         self.search_layer(&q, &eps, ef.max(k), 0, visited)
             .into_iter()
             .take(k)
-            .map(|c| (c.id as usize, -c.dist))
+            .map(|c| (c.id as usize, self.score(c.dist)))
             .collect()
     }
 
     /// Inserts one normalized vector (Algorithm 1 in the paper).
     fn insert(&mut self, v: &[f32], visited: &mut Visited) {
-        let id = self.len() as u32;
         let level = self.random_level();
+        self.insert_at(v, level, visited);
+    }
+
+    fn insert_at(&mut self, v: &[f32], level: usize, visited: &mut Visited) {
+        let id = self.len() as u32;
         self.vectors.extend_from_slice(v);
         self.links.push(vec![Vec::new(); level + 1]);
 
@@ -306,7 +452,7 @@ impl Hnsw {
             }
             let diverse = kept
                 .iter()
-                .all(|&s| -dot(self.vector(c.id), self.vector(s)) > c.dist);
+                .all(|&s| self.dist(self.vector(c.id), self.vector(s)) > c.dist);
             if diverse {
                 kept.push(c.id);
             } else {
@@ -320,16 +466,22 @@ impl Hnsw {
 
     /// Shrinks `node`'s links on `layer` back to `cap`.
     fn prune(&mut self, node: u32, layer: usize, cap: usize) {
+        self.links[node as usize][layer] =
+            self.pruned(node, &self.links[node as usize][layer], cap);
+    }
+
+    /// The best `cap` of `list` as links of `node`.
+    fn pruned(&self, node: u32, list: &[u32], cap: usize) -> Vec<u32> {
         let base = self.vector(node);
-        let mut cands: Vec<Cand> = self.links[node as usize][layer]
+        let mut cands: Vec<Cand> = list
             .iter()
             .map(|&id| Cand {
-                dist: -dot(base, self.vector(id)),
+                dist: self.dist(base, self.vector(id)),
                 id,
             })
             .collect();
         cands.sort_unstable();
-        self.links[node as usize][layer] = self.select_neighbors(&cands, cap);
+        self.select_neighbors(&cands, cap)
     }
 
     fn max_links(&self, layer: usize) -> usize {
@@ -341,6 +493,29 @@ impl Hnsw {
         ((-u.ln() * self.level_mult) as usize).min(MAX_LEVEL)
     }
 
+    fn prepare(&self, v: &mut [f32]) {
+        if self.metric == Metric::Cosine {
+            normalize(v);
+        }
+    }
+
+    /// Smaller is closer.
+    #[inline]
+    fn dist(&self, a: &[f32], b: &[f32]) -> f32 {
+        match self.metric {
+            Metric::Cosine => -dot(a, b),
+            Metric::Euclidean => sq_l2(a, b),
+        }
+    }
+
+    /// What the user sees for an internal distance.
+    fn score(&self, dist: f32) -> f32 {
+        match self.metric {
+            Metric::Cosine => -dist,
+            Metric::Euclidean => dist.sqrt(),
+        }
+    }
+
     #[inline]
     fn vector(&self, id: u32) -> &[f32] {
         let start = id as usize * self.dim;
@@ -350,7 +525,7 @@ impl Hnsw {
     #[inline]
     fn cand(&self, q: &[f32], id: u32) -> Cand {
         Cand {
-            dist: -dot(q, self.vector(id)),
+            dist: self.dist(q, self.vector(id)),
             id,
         }
     }
@@ -458,6 +633,82 @@ mod tests {
     fn random_matrix(rows: usize, cols: usize, seed: u64) -> Array2<f32> {
         let mut rng = SplitMix64(seed);
         Array2::from_shape_simple_fn((rows, cols), || rng.next_unit() as f32 * 2. - 1.)
+    }
+
+    fn euclidean_recall(hnsw: &Hnsw, data: &Array2<f32>, q: &Array2<f32>, k: usize) -> f64 {
+        let hits = hnsw.search_batch(q.view(), k, 100).unwrap();
+        let found: usize = hits
+            .iter()
+            .zip(q.rows())
+            .map(|(hits, q)| {
+                let mut all: Vec<(f32, usize)> = data
+                    .rows()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, x)| ((&x - &q).mapv(|d| d * d).sum().sqrt(), i))
+                    .collect();
+                all.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for h in hits {
+                    let truth = all.iter().find(|a| a.1 == h.0).unwrap().0;
+                    assert!((h.1 - truth).abs() < 1e-4);
+                }
+                assert!(hits.windows(2).all(|w| w[0].1 <= w[1].1));
+                let best: HashSet<usize> = all[..k].iter().map(|a| a.1).collect();
+                hits.iter().filter(|h| best.contains(&h.0)).count()
+            })
+            .sum();
+        found as f64 / (k * q.nrows()) as f64
+    }
+
+    #[test]
+    fn euclidean_metric() {
+        // Different lengths: the cosine and Euclidean neighbors differ.
+        let mut data = random_matrix(2000, 16, 11);
+        for (i, mut row) in data.rows_mut().into_iter().enumerate() {
+            row *= 1. + (i % 7) as f32;
+        }
+        let queries = random_matrix(50, 16, 12) * 3.;
+        let mut hnsw = Hnsw::builder().metric(Metric::Euclidean).build(16).unwrap();
+        hnsw.add(data.view()).unwrap();
+        assert_eq!(hnsw.metric(), Metric::Euclidean);
+        assert!(euclidean_recall(&hnsw, &data, &queries, 10) >= 0.95);
+        let hit = hnsw.search(data.row(5), 1, 50).unwrap()[0];
+        assert_eq!(hit, (5, 0.));
+    }
+
+    #[test]
+    fn parallel_build_is_accurate_and_independent_of_threads() {
+        let data = random_matrix(3000, 16, 13);
+        let queries = random_matrix(50, 16, 14);
+        let build = |threads, metric| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+            let mut h = Hnsw::builder().metric(metric).build(16).unwrap();
+            pool.build()
+                .unwrap()
+                .install(|| h.add_parallel(data.view()).unwrap());
+            h
+        };
+        let one = build(1, Metric::Euclidean);
+        assert_eq!(one.links, build(7, Metric::Euclidean).links);
+        assert!(euclidean_recall(&one, &data, &queries, 10) >= 0.95);
+        assert!(recall_at_k(&build(4, Metric::Cosine), &data, &queries, 10, 100) >= 0.95);
+        // Every node is there, within its link limits, and linked to valid nodes.
+        assert_eq!(one.len(), 3000);
+        for lists in &one.links {
+            for (layer, list) in lists.iter().enumerate() {
+                assert!(list.len() <= one.max_links(layer));
+                assert!(list.iter().all(|&nb| one.links[nb as usize].len() > layer));
+            }
+        }
+        // Adding in several calls works too, including to an empty or small index.
+        let mut parts = Hnsw::builder().metric(Metric::Euclidean).build(16).unwrap();
+        for part in [0..10, 10..700, 700..3000] {
+            parts
+                .add_parallel(data.slice(ndarray::s![part, ..]))
+                .unwrap();
+        }
+        assert!(euclidean_recall(&parts, &data, &queries, 10) >= 0.95);
+        assert!(parts.add_parallel(Array2::zeros((1, 3)).view()).is_err());
     }
 
     fn recall_at_k(
