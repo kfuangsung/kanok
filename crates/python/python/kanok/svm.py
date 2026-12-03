@@ -127,6 +127,17 @@ class SVC(_BaseSVM):
         return np.array([float(self.class_weight.get(c, 1.0)) for c in self.classes_.tolist()])
 
     def fit(self, X, y, sample_weight=None):
+        """Finds the support vectors.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: class labels, ``(n_samples,)``, of any type NumPy can sort.
+            sample_weight: multiplies ``C`` for each sample; ``None`` for 1.
+
+        Returns:
+            The estimator itself, with ``classes_``, ``support_``, ``support_vectors_``,
+            ``n_support_``, ``dual_coef_``, ``intercept_`` and ``n_iter_`` set.
+        """
         if self.decision_function_shape not in ("ovr", "ovo"):
             raise ValueError(f'decision_function_shape must be "ovr" or "ovo", got {self.decision_function_shape!r}')
         X, y = _check_X(X), _check_y(y)
@@ -178,6 +189,7 @@ class SVC(_BaseSVM):
         return self._model.decision_ovo(X)
 
     def predict(self, X) -> np.ndarray:
+        """The class of each sample, by one-vs-one votes (or see ``break_ties``)."""
         X = self._X(X)
         if self.break_ties and self.decision_function_shape == "ovo":
             raise ValueError("break_ties must be False when decision_function_shape is 'ovo'")
@@ -196,7 +208,8 @@ class SVR(_BaseSVM):
     Args:
         epsilon: errors up to this size cost nothing (default 0.1).
         C: penalty per unit of error beyond ``epsilon``, ``> 0`` (default 1).
-        Other arguments: as for :class:`SVC`.
+
+    The other arguments are those of :class:`kanok.SVC`.
     """
 
     _estimator_type = "regressor"
@@ -227,6 +240,17 @@ class SVR(_BaseSVM):
         self.max_iter = max_iter
 
     def fit(self, X, y, sample_weight=None):
+        """Finds the support vectors.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: targets, ``(n_samples,)``.
+            sample_weight: multiplies ``C`` for each sample; ``None`` for 1.
+
+        Returns:
+            The estimator itself, with ``support_``, ``support_vectors_``, ``n_support_``,
+            ``dual_coef_``, ``intercept_`` and ``n_iter_`` set.
+        """
         X, y = _check_X(X), _check_y(y).astype(np.float64)
         weight = _check_sample_weight(sample_weight, X.shape[0])
         model = _kanok.svr_fit(X, y, weight, epsilon=float(self.epsilon), **self._solver_kwargs(X))
@@ -245,6 +269,7 @@ class SVR(_BaseSVM):
         return self.dual_coef_ @ self.support_vectors_
 
     def predict(self, X) -> np.ndarray:
+        """Predicted targets, shape ``(n_samples,)``."""
         X = self._X(X)
         return self._model.predict(X)
 

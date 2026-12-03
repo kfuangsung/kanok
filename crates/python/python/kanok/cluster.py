@@ -68,6 +68,17 @@ class KMeans(_TransformerMixin, _BaseEstimator):
         self.device = device
 
     def fit(self, X, y=None, sample_weight=None):
+        """Finds the centers.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: ignored, present for scikit-learn pipelines.
+            sample_weight: weight of each sample; ``None`` for 1.
+
+        Returns:
+            The estimator itself, with ``cluster_centers_``, ``labels_``, ``inertia_``
+            and ``n_iter_`` set.
+        """
         gpu = _check_device(self.device)
         X = _check_X(X)
         init = self.init
@@ -110,6 +121,7 @@ class KMeans(_TransformerMixin, _BaseEstimator):
         return self._model.predict(X)
 
     def fit_predict(self, X, y=None, sample_weight=None) -> np.ndarray:
+        """Fits to ``X`` and returns ``labels_``."""
         return self.fit(X, sample_weight=sample_weight).labels_
 
     def transform(self, X) -> np.ndarray:
@@ -118,6 +130,7 @@ class KMeans(_TransformerMixin, _BaseEstimator):
         return self._model.transform(X)
 
     def fit_transform(self, X, y=None, sample_weight=None) -> np.ndarray:
+        """Fits to ``X`` and returns its distances to the centers, as ``transform`` does."""
         return self.fit(X, sample_weight=sample_weight).transform(X)
 
     def score(self, X, y=None, sample_weight=None) -> float:

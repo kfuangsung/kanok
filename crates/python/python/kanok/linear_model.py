@@ -40,6 +40,7 @@ class _LinearRegressor(_BaseEstimator):
         self.n_features_in_ = X.shape[1]
 
     def predict(self, X) -> np.ndarray:
+        """Predicted targets, shape ``(n_samples,)``."""
         self._check_is_fitted()
         return _check_X(X, self.n_features_in_) @ self.coef_ + self.intercept_
 
@@ -66,6 +67,15 @@ class LinearRegression(_LinearRegressor):
         self.max_iter = max_iter
 
     def fit(self, X, y):
+        """Fits the coefficients.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: targets, ``(n_samples,)``.
+
+        Returns:
+            The estimator itself, with ``coef_``, ``intercept_`` and ``n_iter_`` set.
+        """
         X, y = _check_X(X), _check_y(y)
         coef, intercept, n_iter, converged = _kanok.linear_regression_fit(
             X, y, self.fit_intercept, self.solver, self.max_iter, self.tol
@@ -88,6 +98,15 @@ class Ridge(_LinearRegressor):
         self.fit_intercept = fit_intercept
 
     def fit(self, X, y):
+        """Fits the coefficients.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: targets, ``(n_samples,)``.
+
+        Returns:
+            The estimator itself, with ``coef_`` and ``intercept_`` set.
+        """
         X, y = _check_X(X), _check_y(y)
         coef, intercept, n_iter, _ = _kanok.ridge_fit(X, y, self.alpha, self.fit_intercept)
         self._set_fit(X, coef, intercept, n_iter)
@@ -111,6 +130,15 @@ class Lasso(_LinearRegressor):
         self.tol = tol
 
     def fit(self, X, y):
+        """Fits the coefficients.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: targets, ``(n_samples,)``.
+
+        Returns:
+            The estimator itself, with ``coef_``, ``intercept_`` and ``n_iter_`` set.
+        """
         X, y = _check_X(X), _check_y(y)
         coef, intercept, n_iter, converged = _kanok.lasso_fit(
             X, y, self.alpha, self.fit_intercept, self.max_iter, self.tol
@@ -152,6 +180,15 @@ class LogisticRegression(_BaseEstimator):
         self.tol = tol
 
     def fit(self, X, y):
+        """Fits the coefficients.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: class labels, ``(n_samples,)``: exactly two different values.
+
+        Returns:
+            The estimator itself, with ``classes_``, ``coef_``, ``intercept_`` and ``n_iter_`` set.
+        """
         X, y = _check_X(X), _check_y(y)
         classes = np.unique(y)
         if len(classes) != 2:
@@ -180,6 +217,7 @@ class LogisticRegression(_BaseEstimator):
         return np.column_stack([1.0 - p, p])
 
     def predict(self, X) -> np.ndarray:
+        """The more likely class of each sample."""
         return self.classes_[(self.decision_function(X) > 0).astype(np.intp)]
 
     def score(self, X, y) -> float:

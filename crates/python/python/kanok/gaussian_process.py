@@ -87,6 +87,17 @@ class GaussianProcessRegressor(_BaseEstimator):
         self.random_state = random_state
 
     def fit(self, X, y):
+        """Fits the hyperparameters (unless ``optimizer=None``) and the model.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: targets, ``(n_samples,)``.
+
+        Returns:
+            The estimator itself, with ``variance_``, ``length_scale_``, ``noise_``,
+            ``theta_`` (their free logarithms), ``log_marginal_likelihood_value_``, ``n_iter_``,
+            ``X_train_``, ``alpha_`` and ``L_`` set.
+        """
         if self.optimizer not in ("bfgs", None):
             raise ValueError(f'optimizer must be "bfgs" or None, got {self.optimizer!r}')
         if not (isinstance(self.n_restarts_optimizer, numbers.Integral) and self.n_restarts_optimizer >= 0):

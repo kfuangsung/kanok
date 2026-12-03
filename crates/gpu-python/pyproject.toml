@@ -20,6 +20,7 @@ classifiers = [
 ]
 
 [project.urls]
+Documentation = "https://kfuangsung.github.io/kanok/"
 Repository = "https://github.com/kfuangsung/kanok"
 
 [tool.maturin]

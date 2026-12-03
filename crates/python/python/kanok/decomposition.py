@@ -58,6 +58,17 @@ class PCA(_TransformerMixin, _BaseEstimator):
         self.device = device
 
     def fit(self, X, y=None):
+        """Finds the components.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: ignored, present for scikit-learn pipelines.
+
+        Returns:
+            The estimator itself, with ``components_``, ``explained_variance_``,
+            ``explained_variance_ratio_``, ``singular_values_``, ``mean_``, ``noise_variance_``
+            and ``n_components_`` set.
+        """
         gpu = _check_device(self.device)
         X = _check_X(X)
         k = self.n_components

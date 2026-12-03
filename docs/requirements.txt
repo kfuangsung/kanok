@@ -1,0 +1,5 @@
+sphinx~=9.2.0
+furo~=2025.12
+myst-parser~=5.2
+sphinx-copybutton~=0.5.2
+numpy

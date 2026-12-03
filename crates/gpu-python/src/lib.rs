@@ -242,6 +242,7 @@ impl PyFlatIndex {
         (ids.into_pyarray(py), scores.into_pyarray(py)).into_pyobject(py)
     }
 
+    /// Vector length.
     #[getter]
     fn dim(&self) -> usize {
         self.inner.dim()
