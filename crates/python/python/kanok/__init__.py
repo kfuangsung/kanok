@@ -12,6 +12,7 @@ from kanok.ensemble import (
 )
 from kanok.gaussian_process import GaussianProcessRegressor
 from kanok.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
+from kanok.manifold import TSNE
 from kanok.random_projection import GaussianRandomProjection, SparseRandomProjection
 from kanok.svm import SVC, SVR
 from kanok.tree import DecisionTreeClassifier, DecisionTreeRegressor
@@ -38,5 +39,6 @@ __all__ = [
     "SVC",
     "SVR",
     "SparseRandomProjection",
+    "TSNE",
     "__version__",
 ]
