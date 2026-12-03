@@ -1,0 +1,23 @@
+[workspace]
+members = ["."]
+resolver = "3"
+
+[package]
+name = "kanok-gpu"
+version = "0.7.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/kfuangsung/kanok"
+description = "CUDA versions of kanok's algorithms, with kernels written in Rust (cuTile)"
+readme = "README.md"
+keywords = ["cuda", "gpu", "vector-search", "machine-learning"]
+categories = ["algorithms", "science"]
+
+[dependencies]
+# cuTile is an early-stage project: exact versions, so that a release can't break a build.
+cutile = "=0.5.0"
+cuda-core = "=0.5.0"
+cuda-async = "=0.5.0"
+ndarray = "0.17.2"
+thiserror = "2.0.21"
