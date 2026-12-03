@@ -467,8 +467,9 @@ def main() -> None:
     for name in args.only or SECTIONS:
         SECTIONS[name](s)
 
-    print("| Task | Baseline | kanok | Speed-up |")
-    print("|---|---|---|---|")
+    if rows:
+        print("| Task | Baseline | kanok | Speed-up |")
+        print("|---|---|---|---|")
     for task, base, ours, speed in rows:
         print(f"| {task} | {base} | {ours.removeprefix('kanok: ')} | {speed} |")
     if compression_rows:
