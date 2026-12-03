@@ -304,3 +304,50 @@ def svr_fit(
     max_iter: int | None = None,
     shrinking: bool = True,
 ) -> SvrModel: ...
+
+class GprModel:
+    @property
+    def variance(self) -> float: ...
+    @property
+    def length_scale(self) -> npt.NDArray[np.float64]: ...
+    @property
+    def noise(self) -> float: ...
+    @property
+    def theta(self) -> npt.NDArray[np.float64]: ...
+    @property
+    def dual_coef(self) -> npt.NDArray[np.float64]: ...
+    @property
+    def cholesky(self) -> npt.NDArray[np.float64]: ...
+    @property
+    def log_marginal_likelihood(self) -> float: ...
+    @property
+    def n_iter(self) -> int: ...
+    @property
+    def converged(self) -> bool: ...
+    def log_marginal_likelihood_at(self, theta: npt.ArrayLike) -> tuple[float, npt.NDArray[np.float64]]: ...
+    def predict(self, x: npt.ArrayLike) -> npt.NDArray[np.float64]: ...
+    def predict_std(
+        self, x: npt.ArrayLike, include_noise: bool
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]: ...
+    def predict_cov(
+        self, x: npt.ArrayLike, include_noise: bool
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]: ...
+
+def gpr_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    *,
+    kernel: str,
+    ard: bool,
+    variance: float,
+    length_scale: list[float],
+    noise: float,
+    variance_bounds: tuple[float, float] | None,
+    length_scale_bounds: tuple[float, float] | None,
+    noise_bounds: tuple[float, float] | None,
+    alpha: float,
+    optimize: bool,
+    n_restarts: int,
+    normalize_y: bool,
+    random_state: int,
+) -> GprModel: ...

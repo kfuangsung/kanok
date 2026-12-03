@@ -5,7 +5,7 @@
 //! SVD and Cholesky decompositions.
 
 use faer::linalg::solvers::Solve;
-use faer::{Conj, Mat, MatRef, Par, Side};
+use faer::{Conj, Mat, MatMut, MatRef, Par, Side};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, CowArray, Ix2};
 
 use crate::KanokError;
@@ -36,7 +36,6 @@ pub(crate) fn to_array1(m: MatRef<'_, f64>) -> Array1<f64> {
 }
 
 /// A faer matrix as an ndarray matrix.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn to_array2(m: MatRef<'_, f64>) -> Array2<f64> {
     Array2::from_shape_fn((m.nrows(), m.ncols()), |(i, j)| m[(i, j)])
 }
@@ -301,6 +300,109 @@ pub(crate) fn cholesky_solve(
     Ok(llt.solve(b))
 }
 
+/// The Cholesky factor `L` of a symmetric positive-definite `A = L Lᵀ`.
+///
+/// Unlike [`cholesky_solve`] it accepts numerically singular matrices as long
+/// as every pivot is positive: Gaussian process kernel matrices with a tiny
+/// jitter normally are.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Cholesky {
+    n: usize,
+    /// Column-major `L`, zeros above the diagonal.
+    l: Vec<f64>,
+}
+
+/// Matrices smaller than this are factored on one thread: on 16 threads,
+/// factoring and inverting took longer than on one up to about 800 rows.
+const CHOLESKY_PAR_MIN: usize = 1024;
+
+fn cholesky_par(n: usize) -> Par {
+    if n < CHOLESKY_PAR_MIN {
+        Par::Seq
+    } else {
+        faer::get_global_parallelism()
+    }
+}
+
+impl Cholesky {
+    /// Factors the `n × n` matrix `a` (column-major, lower triangle read).
+    pub(crate) fn new(mut a: Vec<f64>, n: usize) -> Result<Self, KanokError> {
+        use faer::dyn_stack::{MemBuffer, MemStack};
+        use faer::linalg::cholesky::llt::factor;
+
+        assert_eq!(a.len(), n * n);
+        // faer compares pivots with zero, and NaN slips through.
+        let not_pd = || KanokError::Numerical("matrix is not positive definite".into());
+        let par = cholesky_par(n);
+        let scratch = factor::cholesky_in_place_scratch::<f64>(n, par, Default::default());
+        factor::cholesky_in_place(
+            MatMut::from_column_major_slice_mut(&mut a, n, n),
+            Default::default(),
+            par,
+            MemStack::new(&mut MemBuffer::new(scratch)),
+            Default::default(),
+        )
+        .map_err(|_| not_pd())?;
+        for j in 0..n {
+            a[j * n..j * n + j].fill(0.);
+            if !(a[j * n + j] > 0. && a[j * n + j].is_finite()) {
+                return Err(not_pd());
+            }
+        }
+        Ok(Self { n, l: a })
+    }
+
+    pub(crate) fn l(&self) -> MatRef<'_, f64> {
+        MatRef::from_column_major_slice(&self.l, self.n, self.n)
+    }
+
+    /// `log det A = 2 Σ log Lᵢᵢ`.
+    pub(crate) fn log_det(&self) -> f64 {
+        2. * (0..self.n)
+            .map(|i| self.l[i * self.n + i].ln())
+            .sum::<f64>()
+    }
+
+    /// Solves `L v = b` in place for each column of `b` (column-major, `n` rows).
+    pub(crate) fn solve_lower(&self, b: &mut [f64], par: Par) {
+        let b = MatMut::from_column_major_slice_mut(b, self.n, b.len() / self.n.max(1));
+        faer::linalg::triangular_solve::solve_lower_triangular_in_place(self.l(), b, par);
+    }
+
+    /// Solves `Lᵀ v = b` in place.
+    pub(crate) fn solve_lower_transpose(&self, b: &mut [f64], par: Par) {
+        let b = MatMut::from_column_major_slice_mut(b, self.n, b.len() / self.n.max(1));
+        faer::linalg::triangular_solve::solve_upper_triangular_in_place(
+            self.l().transpose(),
+            b,
+            par,
+        );
+    }
+
+    /// Solves `A x = b` in place for one right-hand side.
+    pub(crate) fn solve(&self, b: &mut [f64]) {
+        self.solve_lower(b, Par::Seq);
+        self.solve_lower_transpose(b, Par::Seq);
+    }
+
+    /// The lower triangle of `A⁻¹`, column-major (above the diagonal: unspecified).
+    pub(crate) fn inverse_lower(&self) -> Vec<f64> {
+        use faer::dyn_stack::{MemBuffer, MemStack};
+        use faer::linalg::cholesky::llt::inverse;
+
+        let n = self.n;
+        let par = cholesky_par(n);
+        let mut out = vec![0.; n * n];
+        inverse::inverse(
+            MatMut::from_column_major_slice_mut(&mut out, n, n),
+            self.l(),
+            par,
+            MemStack::new(&mut MemBuffer::new(inverse::inverse_scratch::<f64>(n, par))),
+        );
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,5 +460,52 @@ mod tests {
         let singular = array![[1., 1.], [1., 1. + f64::EPSILON]];
         let sing_s = standard(singular.view());
         assert!(cholesky_solve(as_faer(&sing_s), as_faer(&bs)).is_err());
+    }
+
+    #[test]
+    fn cholesky_factor_solves_and_inverts() {
+        // Sizes on both sides of the threading threshold and faer's block size.
+        for n in [1, 3, 70, 1100] {
+            // |i − j| decay: symmetric positive definite (an AR(1) covariance),
+            // with the known tridiagonal inverse.
+            let rho: f64 = 0.6;
+            let a = Array2::from_shape_fn((n, n), |(i, j)| rho.powi(i.abs_diff(j) as i32));
+            let chol = Cholesky::new(a.iter().copied().collect(), n).unwrap();
+            assert_abs_diff_eq!(
+                chol.log_det(),
+                (n as f64 - 1.) * (1. - rho * rho).ln(),
+                epsilon = 1e-9
+            );
+            let b = Array1::from_shape_fn(n, |i| (i as f64).sin());
+            let mut x = b.to_vec();
+            chol.solve(&mut x);
+            assert_abs_diff_eq!(a.dot(&Array1::from(x)), b, epsilon = 1e-10);
+            let l = to_array2(chol.l());
+            assert_abs_diff_eq!(l.dot(&l.t()), a, epsilon = 1e-12);
+            let inv = chol.inverse_lower();
+            let s = 1. / (1. - rho * rho);
+            for j in 0..n {
+                for i in j..n {
+                    let want = match (n, i - j) {
+                        (1, _) => 1.,
+                        (_, 0) if j == 0 || j == n - 1 => s,
+                        (_, 0) => s * (1. + rho * rho),
+                        (_, 1) => -s * rho,
+                        _ => 0.,
+                    };
+                    assert_abs_diff_eq!(inv[j * n + i], want, epsilon = 1e-10);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cholesky_factor_accepts_near_singular_but_not_indefinite_or_nan() {
+        let near = vec![1., 1., 1., 1. + 1e-10];
+        assert!(Cholesky::new(near, 2).is_ok());
+        assert!(Cholesky::new(vec![1., 2., 2., 1.], 2).is_err());
+        assert!(Cholesky::new(vec![1., 1., 1., 1.], 2).is_err());
+        assert!(Cholesky::new(vec![1., f64::NAN, f64::NAN, 1.], 2).is_err());
+        assert!(Cholesky::new(vec![f64::INFINITY], 1).is_err());
     }
 }

@@ -9,6 +9,7 @@ from kanok.ensemble import (
     RandomForestClassifier,
     RandomForestRegressor,
 )
+from kanok.gaussian_process import GaussianProcessRegressor
 from kanok.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
 from kanok.random_projection import GaussianRandomProjection, SparseRandomProjection
 from kanok.svm import SVC, SVR
@@ -20,6 +21,7 @@ __all__ = [
     "DecisionTreeClassifier",
     "DecisionTreeRegressor",
     "GaussianRandomProjection",
+    "GaussianProcessRegressor",
     "GradientBoostingClassifier",
     "GradientBoostingRegressor",
     "HNSW",
