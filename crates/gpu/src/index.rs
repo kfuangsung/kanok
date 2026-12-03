@@ -17,7 +17,7 @@ use ndarray::{Array1, Array2, ArrayView2, Axis, s};
 use rayon::prelude::*;
 
 use crate::GpuError;
-use crate::device::{upload, upload_vec};
+use crate::device::{to_vec, upload, upload_vec};
 
 /// Queries and rows per tile, and how much of the vectors is read at once (as in `gemm`).
 const QUERIES: usize = 64;
@@ -113,13 +113,16 @@ impl FlatIndex {
     pub fn add(&mut self, rows: ArrayView2<f32>) -> Result<(), GpuError> {
         let rows = self.prepare(rows)?;
         let old = self.len();
-        let longest = rows
-            .rows()
-            .into_iter()
-            .map(|r| norm(r.to_slice().expect("row-major")))
-            .fold(self.longest, f64::max);
+        let longest = rows_of(rows.view())
+            .map(norm)
+            .reduce(|| 0., f64::max)
+            .max(self.longest);
         let mut data = std::mem::take(&mut self.data);
-        data.append(Axis(0), rows.view()).expect("same width");
+        if old == 0 {
+            data = rows;
+        } else {
+            data.append(Axis(0), rows.view()).expect("same width");
+        }
 
         // A part-filled last chunk is replaced by a larger one.
         let kept = self.chunks.len() - usize::from(!old.is_multiple_of(CHUNK));
@@ -148,11 +151,10 @@ impl FlatIndex {
     fn upload_chunk(&self, first: usize, part: ArrayView2<f32>) -> Result<Chunk, GpuError> {
         let bias = match self.metric {
             Metric::Cosine => Array1::zeros(part.nrows()),
-            Metric::Euclidean => part
-                .rows()
-                .into_iter()
-                .map(|r| (-0.5 * norm(r.to_slice().expect("row-major")).powi(2)) as f32)
-                .collect(),
+            Metric::Euclidean => rows_of(part)
+                .map(|r| (-0.5 * norm(r).powi(2)) as f32)
+                .collect::<Vec<_>>()
+                .into(),
         };
         Ok(Chunk {
             first,
@@ -171,19 +173,20 @@ impl FlatIndex {
                 rows.ncols()
             )));
         }
-        let mut rows = rows.as_standard_layout().into_owned();
-        if !rows.iter().all(|v| v.is_finite()) {
+        let mut rows = Array2::from_shape_vec(rows.dim(), to_vec(rows)).expect("same size");
+        if !rows_of(rows.view()).all(|r| r.iter().all(|v| v.is_finite())) {
             return Err(GpuError::InvalidInput("values must be finite".into()));
         }
         if self.metric == Metric::Cosine {
-            for mut row in rows.rows_mut() {
-                let row = row.as_slice_mut().expect("row-major");
+            let dim = self.dim();
+            let values = rows.as_slice_mut().expect("row-major");
+            values.par_chunks_mut(dim).with_min_len(64).for_each(|row| {
                 let length = norm(row);
                 if length > 0. {
                     row.iter_mut()
                         .for_each(|v| *v = (f64::from(*v) / length) as f32);
                 }
-            }
+            });
         }
         Ok(rows)
     }

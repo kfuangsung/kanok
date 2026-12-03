@@ -7,6 +7,8 @@
 //! [kanok]: https://github.com/kfuangsung/kanok
 //! [cuTile]: https://github.com/NVIDIA/cuda-rust
 
+#[cfg(test)]
+mod bench;
 mod device;
 mod error;
 mod gemm;
