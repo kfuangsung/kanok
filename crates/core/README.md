@@ -1,11 +1,19 @@
-# kanok-core
+# 🔥 kanok-core
 
-Retrieval and classic ML algorithms written from scratch in Rust: BM25 (Lucene IDF), exact top-k
-cosine search (rayon + GEMM tiles), an HNSW approximate nearest-neighbor index, linear models
-with scikit-learn's objectives (least squares, Ridge, Lasso, logistic regression; faer for the
-linear algebra), scikit-learn's tree algorithms (CART decision trees, random forests, gradient
-boosting; rayon-parallel), support vector machines, Gaussian process regression and Bayesian
-optimization, and k-means, PCA and random projections.
+[![crates.io](https://img.shields.io/crates/v/kanok-core?color=ea580c&logo=rust)](https://crates.io/crates/kanok-core)
+[![docs.rs](https://img.shields.io/docsrs/kanok-core?logo=docsdotrs)](https://docs.rs/kanok-core)
+![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-b7410e?logo=rust)
+
+Retrieval and classic ML algorithms, written from scratch in 🦀 Rust:
+
+- 🔎 **Retrieval:** BM25 (Lucene IDF), exact top-k cosine search (rayon + GEMM tiles), HNSW
+- 📈 **Linear models** with scikit-learn's objectives: least squares, Ridge, Lasso, logistic
+  regression (faer for the linear algebra)
+- 🌳 **Trees**, scikit-learn's algorithms: CART decision trees, random forests, gradient boosting
+  (rayon-parallel)
+- 🧭 **Support vector machines:** classification and regression
+- 🎯 **Gaussian process regression** and **Bayesian optimization**
+- 🧩 **Unsupervised:** k-means, PCA, random projections
 
 ```bash
 cargo add kanok-core   # Rust 1.88+
@@ -38,7 +46,7 @@ let x = opt.ask()?;
 opt.tell(&x, train_and_validate(&x))?;
 ```
 
-Python bindings: `pip install kanok`. Benchmarks and details:
+🐍 Python bindings: `pip install kanok`. 📊 Benchmarks and details:
 <https://github.com/kfuangsung/kanok>.
 
 License: MIT OR Apache-2.0.

@@ -1,22 +1,60 @@
-# kanok
+<h1 align="center">🔥 kanok</h1>
 
-> **Lai Kanok (ลายกนก)** is the flame-like pattern at the root of Thai ornamental art.
+<p align="center">
+  <b>Fast retrieval and classic ML algorithms, written from scratch in 🦀 Rust, with 🐍 Python bindings.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/kfuangsung/kanok/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kfuangsung/kanok/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://pypi.org/project/kanok/"><img alt="PyPI" src="https://img.shields.io/pypi/v/kanok?color=f59e0b&logo=pypi&logoColor=white"></a>
+  <a href="https://crates.io/crates/kanok-core"><img alt="crates.io" src="https://img.shields.io/crates/v/kanok-core?color=ea580c&logo=rust"></a>
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776ab?logo=python&logoColor=white">
+  <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-b7410e?logo=rust">
+  <img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-16a34a">
+</p>
+
+> 🎨 **Lai Kanok (ลายกนก)** is the flame-like pattern at the root of Thai ornamental art.
 > Machine learning is about finding patterns in data.
 
-Fast retrieval and classic ML algorithms, written from scratch in Rust, with Python bindings.
+## ✨ What's inside
 
-**Status:** Phase A (retrieval) is done: BM25 keyword search, exact top-k cosine search and an
-HNSW approximate nearest-neighbor index. Phase B (classic ML) is done too: linear models (least
-squares, Ridge, Lasso, logistic regression), tree models (decision trees, random forests, gradient
-boosting), support vector machines, Gaussian process regression and Bayesian optimization. Of the
-unsupervised models, k-means, PCA and random projections are in. UMAP and GPU versions come later.
+| | Area | Algorithms | Status |
+|---|---|---|---|
+| 🔎 | **Retrieval** | BM25 keyword search, exact cosine top-k, HNSW approximate nearest neighbors | ✅ |
+| 📈 | **Linear models** | least squares, Ridge, Lasso, logistic regression | ✅ |
+| 🌳 | **Trees** | decision trees, random forests, gradient boosting | ✅ |
+| 🧭 | **Support vector machines** | `SVC`, `SVR` (linear, RBF, polynomial, sigmoid kernels) | ✅ |
+| 🎯 | **Gaussian processes** | GP regression, Bayesian optimization | ✅ |
+| 🧩 | **Unsupervised** | k-means, PCA, random projections | ✅ |
+| 🗺️ | **Maps** | t-SNE, UMAP | 🚧 next |
+| ⚡ | **GPU** | CUDA versions | 🔜 later |
 
-| Package | What it is |
+| 📦 Package | What it is |
 |---|---|
 | `kanok` | Python package (PyO3 bindings) |
 | `kanok-core` | Rust library crate |
 
-## Installation
+### 🏁 Speed at a glance
+
+On 16 threads, one machine, speed-up over the library named. 🟢 faster · ⚪ within the ±20% noise ·
+🔴 slower. Details and every measurement are in [Benchmarks](#benchmarks).
+
+| | Task | Compared with | Speed-up |
+|---|---|---|---|
+| 🔎 | BM25 top-10, 100 queries | bm25s | 🟢 14.0x |
+| 🔎 | Cosine top-10, 100 queries | NumPy | 🟢 3.2x |
+| 🔎 | HNSW build (1 thread) | hnswlib | 🔴 0.7x |
+| 📈 | LogisticRegression fit | scikit-learn | 🟢 2.2x |
+| 🌳 | RandomForestClassifier fit | scikit-learn, `n_jobs=-1` | 🟢 2.0x |
+| 🌳 | GradientBoostingClassifier fit | scikit-learn | 🟢 5.8x |
+| 🧭 | SVC RBF fit, 20,000 rows | scikit-learn (single-threaded) | 🟢 1.8x (🔴 0.6x on 1 thread) |
+| 🎯 | GP fit, 2,000 rows | scikit-learn | 🟢 14x |
+| 🧩 | KMeans fit, k=100 | scikit-learn | ⚪ 1.2x |
+| 🧩 | PCA fit, `covariance_eigh` | scikit-learn | 🔴 0.7x |
+
+<a id="installation"></a>
+
+## 🚀 Installation
 
 **Python** (3.10+; prebuilt wheels for Linux x86_64/aarch64, macOS arm64/x86_64 and Windows x64):
 
@@ -35,7 +73,9 @@ cargo add kanok-core
 
 To build from a clone instead, see [Development](#development).
 
-## Python
+<a id="python"></a>
+
+## 🐍 Python
 
 ```python
 import numpy as np
@@ -60,10 +100,12 @@ hnsw.add(emb)
 idx, sims = hnsw.search(emb[:100], 10, ef=64)  # higher ef: better recall, slower
 ```
 
-Heavy work releases the GIL. Inputs are cast to `float32`; results are `int64` indices and
+💡 Heavy work releases the GIL. Inputs are cast to `float32`; results are `int64` indices and
 scores sorted best first. Wrong dimensions or parameters raise `ValueError`.
 
-### Linear models
+<a id="linear-models"></a>
+
+### 📈 Linear models
 
 Same objectives, parameters and fitted attributes as scikit-learn, and they work with
 `clone`, pipelines and `GridSearchCV` (kanok doesn't depend on scikit-learn).
@@ -85,7 +127,9 @@ clf.predict_proba(X_test)                  # (n, 2), columns in clf.classes_ ord
 
 Inputs are cast to `float64`. Iterative solvers that hit `max_iter` emit a `ConvergenceWarning`.
 
-### Trees and ensembles
+<a id="trees-and-ensembles"></a>
+
+### 🌳 Trees and ensembles
 
 scikit-learn's algorithms, parameter names and defaults; classifiers take any labels and any
 number of classes. All accept `sample_weight`.
@@ -107,7 +151,9 @@ Features are cast to `float32` (as scikit-learn does for trees); NaN is rejected
 `random_state=None` draws a seed from NumPy's global RNG. Forests use all cores (limit with
 `RAYON_NUM_THREADS`).
 
-### Support vector machines
+<a id="support-vector-machines"></a>
+
+### 🧭 Support vector machines
 
 scikit-learn's `SVC` and `SVR`: linear, RBF, polynomial and sigmoid kernels, any number of
 classes (one-vs-one), `sample_weight` and `class_weight`. Scale the features first.
@@ -122,12 +168,14 @@ clf.support_vectors_, clf.dual_coef_, clf.intercept_
 SVR(kernel="rbf", C=10.0, epsilon=0.1).fit(X, y).predict(X_test)
 ```
 
-Differences from scikit-learn: kernel values are `float64` (libsvm uses `float32`);
+⚠️ **Differences from scikit-learn:** kernel values are `float64` (libsvm uses `float32`);
 `support_` always indexes the `X` you passed (with zero sample weights, scikit-learn's counts only
 the other rows); a kernel value that overflows is an error. Not supported: `probability`,
 precomputed or callable kernels, sparse input.
 
-### Gaussian processes and Bayesian optimization
+<a id="gaussian-processes-and-bayesian-optimization"></a>
+
+### 🎯 Gaussian processes and Bayesian optimization
 
 ```python
 from kanok import BayesianOptimizer, GaussianProcessRegressor
@@ -147,7 +195,7 @@ opt.tell(x, train_and_validate(x))
 opt.best_x_, opt.best_y_
 ```
 
-The kernel has a fixed form, scikit-learn's `ConstantKernel * (RBF | Matern) + WhiteKernel`:
+💡 The kernel has a fixed form, scikit-learn's `ConstantKernel * (RBF | Matern) + WhiteKernel`:
 `"rbf"`, `"matern12"`, `"matern32"` or `"matern52"`, with one length scale or one per feature
 (`ard=True`). Any hyperparameter can be held with `..._bounds="fixed"`. Choosing hyperparameters
 is a nonconvex problem: kanok's optimizer (projected BFGS) and scikit-learn's (L-BFGS-B) can end
@@ -159,7 +207,9 @@ expected improvement (`acq_func="ei"`, maximized as its logarithm so it doesn't 
 lowest confidence bound (`"lcb"`). Pass `noise=0` for a deterministic function. Suggestions depend
 only on the seed and the observations. Integer and categorical dimensions aren't supported.
 
-### Clustering and dimensionality reduction
+<a id="clustering-and-dimensionality-reduction"></a>
+
+### 🧩 Clustering and dimensionality reduction
 
 ```python
 from kanok import KMeans, PCA, GaussianRandomProjection, SparseRandomProjection
@@ -179,7 +229,9 @@ Z = rp.transform(X)
 All three work in scikit-learn pipelines (`fit_transform`, `get_feature_names_out`).
 Inputs are cast to `float64`.
 
-## Rust
+<a id="rust"></a>
+
+## 🦀 Rust
 
 ```rust
 use kanok_core::retrieval::{Bm25, CosineIndex, Hnsw};
@@ -234,7 +286,9 @@ let gp = GaussianProcessRegressor::new(Kernel::Matern52).ard(true).fit(x.view(),
 let (mean, std) = gp.predict_std(x_test.view(), true)?;
 ```
 
-## How results are checked
+<a id="how-results-are-checked"></a>
+
+## ✅ How results are checked
 
 | Algorithm | Reference | Check |
 |---|---|---|
@@ -265,45 +319,57 @@ scikit-learn keeps the first in a random feature order and kanok the lowest feat
 are common in small nodes, so the tests compare the trees node by node and require any differing
 split to be a genuine tie; the exact tests use settings without ties.
 
-## Benchmarks
+<a id="benchmarks"></a>
+
+## 🏁 Benchmarks
 
 Intel i5-13400F (10 cores, 16 threads), Linux, NumPy 2.5 (OpenBLAS), scikit-learn 1.9. Best of
 7 runs (3 for builds and fits); numbers move by about ±20% between runs.
 Reproduce with `python crates/python/bench/bench_vs_python.py`; Rust-only numbers with
 `cargo bench -p kanok-core`.
 
+🟢 faster than the baseline · ⚪ 0.8x to 1.2x, within noise · 🔴 slower.
+
+<details open>
+<summary><b>📊 Retrieval, linear models, trees, clustering, PCA</b></summary>
+
 | Task | Baseline | kanok | Speed-up |
 |---|---|---|---|
-| BM25, 50,000 docs: build | rank_bm25: 590.1 ms | 378.0 ms | 1.6x |
-| BM25, 50,000 docs: top-10 for 100 queries | rank_bm25: 2,779.0 ms | 1.8 ms | 1,528x |
-| BM25, 50,000 docs: top-10 for 100 queries | bm25s: 25.4 ms | 1.8 ms | 14.0x |
-| Cosine top-10, 100,000 x 384: 1 query | NumPy: 2.5 ms | 2.4 ms | 1.1x |
-| Cosine top-10, 100,000 x 384: 100 queries | NumPy: 54.2 ms | 16.8 ms | 3.2x |
-| HNSW ef=16 (recall@10 0.995), 50,000 x 128 clustered, 1000 queries | kanok exact: 41.4 ms | 2.7 ms | 15.1x |
-| HNSW ef=64 (recall@10 1.000), 50,000 x 128 clustered, 1000 queries | kanok exact: 41.4 ms | 6.5 ms | 6.4x |
-| HNSW build, 50,000 x 128 (1 thread) | hnswlib: 6,073.8 ms | 9,107.2 ms | 0.7x |
-| HNSW ef=16, 1000 queries (hnswlib recall@10 0.978) | hnswlib: 2.0 ms | 2.8 ms | 0.7x |
-| HNSW ef=64, 1000 queries (hnswlib recall@10 1.000) | hnswlib: 3.9 ms | 5.4 ms | 0.7x |
-| LinearRegression fit, 100,000 x 100 (max coef diff 2.8e-13) | scikit-learn: 446.2 ms | 207.5 ms | 2.2x |
-| Ridge fit, 100,000 x 100 (max coef diff 1.6e-12) | scikit-learn: 58.4 ms | 41.3 ms | 1.4x |
-| Lasso alpha=1 fit, 100,000 x 100 (max coef diff 1.4e-14) | scikit-learn: 54.7 ms | 51.5 ms | 1.1x |
-| LogisticRegression fit, 100,000 x 100 (max coef diff 1.0e-04) | scikit-learn: 673.2 ms | 311.1 ms | 2.2x |
-| DecisionTreeRegressor fit, 100,000 x 20 (R² 0.795 vs 0.792) | scikit-learn: 1,190.8 ms | 609.4 ms | 2.0x |
-| DecisionTreeClassifier fit, 100,000 x 20 (accuracy 0.922 vs 0.925) | scikit-learn: 1,620.9 ms | 474.6 ms | 3.4x |
-| RandomForestRegressor(100) fit, 20,000 x 20 (R² 0.886 vs 0.884) | scikit-learn n_jobs=-1: 1,185.8 ms | 776.4 ms | 1.5x |
-| RandomForestRegressor(100) fit, 20,000 x 20 (R² 0.886 vs 0.884) | scikit-learn n_jobs=1: 10.6 s | 768.9 ms | 13.8x |
-| RandomForestClassifier(100) fit, 20,000 x 20 (accuracy 0.957 vs 0.960) | scikit-learn n_jobs=-1: 343.6 ms | 169.6 ms | 2.0x |
-| RandomForestClassifier(100) fit, 20,000 x 20 (accuracy 0.957 vs 0.960) | scikit-learn n_jobs=1: 2,985.2 ms | 166.9 ms | 17.9x |
-| GradientBoostingRegressor(100) fit, 20,000 x 20 (R² 0.946 vs 0.946) | scikit-learn: 5,392.7 ms | 911.9 ms | 5.9x |
-| GradientBoostingClassifier(100) fit, 20,000 x 20 (accuracy 0.930 vs 0.930) | scikit-learn: 5,461.2 ms | 943.9 ms | 5.8x |
-| GradientBoostingClassifier(100) fit, 20,000 x 20 (accuracy 0.930 vs 0.959) | HistGradientBoosting (different algorithm): 240.8 ms | 960.4 ms | 0.3x |
-| KMeans k=8 fit, 100,000 x 50 (inertia ratio 0.980) | scikit-learn: 163.7 ms | 59.0 ms | 2.8x |
-| KMeans k=100 fit, 100,000 x 50 (inertia ratio 1.000) | scikit-learn: 1,215.7 ms | 1,007.2 ms | 1.2x |
-| PCA covariance_eigh fit, 100,000 x 200, 20 components (max component diff 1e-14) | scikit-learn: 48 ms | 69 ms | 0.7x |
-| PCA full fit, 100,000 x 200, 20 components (max component diff 3e-14) | scikit-learn: 774 ms | 510 ms | 1.5x |
-| PCA randomized fit, 100,000 x 200, 20 components (max component error 7e-03 vs 4e-03) | scikit-learn: 891 ms | 418 ms | 2.1x |
-| GaussianRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 30.8 ms | 24.7 ms | 1.2x |
-| SparseRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 157.4 ms | 12.7 ms | 12.4x |
+| BM25, 50,000 docs: build | rank_bm25: 590.1 ms | 378.0 ms | 🟢 1.6x |
+| BM25, 50,000 docs: top-10 for 100 queries | rank_bm25: 2,779.0 ms | 1.8 ms | 🟢 1,528x |
+| BM25, 50,000 docs: top-10 for 100 queries | bm25s: 25.4 ms | 1.8 ms | 🟢 14.0x |
+| Cosine top-10, 100,000 x 384: 1 query | NumPy: 2.5 ms | 2.4 ms | ⚪ 1.1x |
+| Cosine top-10, 100,000 x 384: 100 queries | NumPy: 54.2 ms | 16.8 ms | 🟢 3.2x |
+| HNSW ef=16 (recall@10 0.995), 50,000 x 128 clustered, 1000 queries | kanok exact: 41.4 ms | 2.7 ms | 🟢 15.1x |
+| HNSW ef=64 (recall@10 1.000), 50,000 x 128 clustered, 1000 queries | kanok exact: 41.4 ms | 6.5 ms | 🟢 6.4x |
+| HNSW build, 50,000 x 128 (1 thread) | hnswlib: 6,073.8 ms | 9,107.2 ms | 🔴 0.7x |
+| HNSW ef=16, 1000 queries (hnswlib recall@10 0.978) | hnswlib: 2.0 ms | 2.8 ms | 🔴 0.7x |
+| HNSW ef=64, 1000 queries (hnswlib recall@10 1.000) | hnswlib: 3.9 ms | 5.4 ms | 🔴 0.7x |
+| LinearRegression fit, 100,000 x 100 (max coef diff 2.8e-13) | scikit-learn: 446.2 ms | 207.5 ms | 🟢 2.2x |
+| Ridge fit, 100,000 x 100 (max coef diff 1.6e-12) | scikit-learn: 58.4 ms | 41.3 ms | 🟢 1.4x |
+| Lasso alpha=1 fit, 100,000 x 100 (max coef diff 1.4e-14) | scikit-learn: 54.7 ms | 51.5 ms | ⚪ 1.1x |
+| LogisticRegression fit, 100,000 x 100 (max coef diff 1.0e-04) | scikit-learn: 673.2 ms | 311.1 ms | 🟢 2.2x |
+| DecisionTreeRegressor fit, 100,000 x 20 (R² 0.795 vs 0.792) | scikit-learn: 1,190.8 ms | 609.4 ms | 🟢 2.0x |
+| DecisionTreeClassifier fit, 100,000 x 20 (accuracy 0.922 vs 0.925) | scikit-learn: 1,620.9 ms | 474.6 ms | 🟢 3.4x |
+| RandomForestRegressor(100) fit, 20,000 x 20 (R² 0.886 vs 0.884) | scikit-learn n_jobs=-1: 1,185.8 ms | 776.4 ms | 🟢 1.5x |
+| RandomForestRegressor(100) fit, 20,000 x 20 (R² 0.886 vs 0.884) | scikit-learn n_jobs=1: 10.6 s | 768.9 ms | 🟢 13.8x |
+| RandomForestClassifier(100) fit, 20,000 x 20 (accuracy 0.957 vs 0.960) | scikit-learn n_jobs=-1: 343.6 ms | 169.6 ms | 🟢 2.0x |
+| RandomForestClassifier(100) fit, 20,000 x 20 (accuracy 0.957 vs 0.960) | scikit-learn n_jobs=1: 2,985.2 ms | 166.9 ms | 🟢 17.9x |
+| GradientBoostingRegressor(100) fit, 20,000 x 20 (R² 0.946 vs 0.946) | scikit-learn: 5,392.7 ms | 911.9 ms | 🟢 5.9x |
+| GradientBoostingClassifier(100) fit, 20,000 x 20 (accuracy 0.930 vs 0.930) | scikit-learn: 5,461.2 ms | 943.9 ms | 🟢 5.8x |
+| GradientBoostingClassifier(100) fit, 20,000 x 20 (accuracy 0.930 vs 0.959) | HistGradientBoosting (different algorithm): 240.8 ms | 960.4 ms | 🔴 0.3x |
+| KMeans k=8 fit, 100,000 x 50 (inertia ratio 0.980) | scikit-learn: 163.7 ms | 59.0 ms | 🟢 2.8x |
+| KMeans k=100 fit, 100,000 x 50 (inertia ratio 1.000) | scikit-learn: 1,215.7 ms | 1,007.2 ms | ⚪ 1.2x |
+| PCA covariance_eigh fit, 100,000 x 200, 20 components (max component diff 1e-14) | scikit-learn: 48 ms | 69 ms | 🔴 0.7x |
+| PCA full fit, 100,000 x 200, 20 components (max component diff 3e-14) | scikit-learn: 774 ms | 510 ms | 🟢 1.5x |
+| PCA randomized fit, 100,000 x 200, 20 components (max component error 7e-03 vs 4e-03) | scikit-learn: 891 ms | 418 ms | 🟢 2.1x |
+| GaussianRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 30.8 ms | 24.7 ms | ⚪ 1.2x |
+| SparseRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 157.4 ms | 12.7 ms | 🟢 12.4x |
+
+</details>
+
+<details>
+<summary><b>🧭 Support vector machines</b></summary>
 
 **Support vector machines** on 20 features. libsvm is single-threaded, so kanok's times are given
 for 16 threads and for one. Minimum of 3–5 runs alternating between the libraries (medians are
@@ -311,16 +377,21 @@ within 5%); the speed-up is scikit-learn's time over kanok's.
 
 | Task | scikit-learn | kanok, 16 threads | kanok, 1 thread |
 |---|---|---|---|
-| SVC rbf fit, 2,000 rows | 28 ms | 25 ms (1.1x) | 35 ms (0.8x) |
-| SVC rbf fit, 10,000 rows | 390 ms | 266 ms (1.5x) | 602 ms (0.6x) |
-| SVC rbf fit, 20,000 rows | 1,479 ms | 825 ms (1.8x) | 2,334 ms (0.6x) |
-| SVC linear fit, 2,000 rows | 174 ms | 200 ms (0.9x) | 239 ms (0.7x) |
-| SVC linear fit, 10,000 rows | 6,656 ms | 7,257 ms (0.9x) | 7,845 ms (0.9x) |
-| SVR rbf fit, 2,000 rows | 74 ms | 65 ms (1.1x) | 109 ms (0.7x) |
-| SVR rbf fit, 10,000 rows | 1,921 ms | 1,383 ms (1.4x) | 2,715 ms (0.7x) |
-| SVC rbf predict, 10,000 rows | 544 ms | 26 ms (21x) | 176 ms (3.1x) |
-| SVC linear predict, 10,000 rows | 616 ms | 47 ms (13x) | 314 ms (2.0x) |
-| SVR rbf predict, 10,000 rows | 2,500 ms | 115 ms (22x) | 788 ms (3.2x) |
+| SVC rbf fit, 2,000 rows | 28 ms | ⚪ 25 ms (1.1x) | ⚪ 35 ms (0.8x) |
+| SVC rbf fit, 10,000 rows | 390 ms | 🟢 266 ms (1.5x) | 🔴 602 ms (0.6x) |
+| SVC rbf fit, 20,000 rows | 1,479 ms | 🟢 825 ms (1.8x) | 🔴 2,334 ms (0.6x) |
+| SVC linear fit, 2,000 rows | 174 ms | ⚪ 200 ms (0.9x) | 🔴 239 ms (0.7x) |
+| SVC linear fit, 10,000 rows | 6,656 ms | ⚪ 7,257 ms (0.9x) | ⚪ 7,845 ms (0.9x) |
+| SVR rbf fit, 2,000 rows | 74 ms | ⚪ 65 ms (1.1x) | 🔴 109 ms (0.7x) |
+| SVR rbf fit, 10,000 rows | 1,921 ms | 🟢 1,383 ms (1.4x) | 🔴 2,715 ms (0.7x) |
+| SVC rbf predict, 10,000 rows | 544 ms | 🟢 26 ms (21x) | 🟢 176 ms (3.1x) |
+| SVC linear predict, 10,000 rows | 616 ms | 🟢 47 ms (13x) | 🟢 314 ms (2.0x) |
+| SVR rbf predict, 10,000 rows | 2,500 ms | 🟢 115 ms (22x) | 🟢 788 ms (3.2x) |
+
+</details>
+
+<details>
+<summary><b>🎯 Gaussian processes</b></summary>
 
 **Gaussian processes** on 5 features (Matérn 5/2, one length scale per feature). Minimum of 3–7
 runs alternating between the libraries. Each library on 16 threads, then on one
@@ -328,15 +399,20 @@ runs alternating between the libraries. Each library on 16 threads, then on one
 
 | Task | scikit-learn, 16 threads | kanok, 16 threads | scikit-learn, 1 thread | kanok, 1 thread |
 |---|---|---|---|---|
-| Likelihood + gradient, 200 rows | 5.6 ms | 0.8 ms (7.2x) | 5.4 ms | 0.9 ms (6.0x) |
-| Likelihood + gradient, 1,000 rows | 156 ms | 24 ms (6.4x) | 164 ms | 31 ms (5.3x) |
-| Likelihood + gradient, 2,000 rows | 572 ms | 52 ms (11x) | 756 ms | 182 ms (4.2x) |
-| Fit, 200 rows (log likelihood −0.06) | 401 ms | 15 ms (27x) | 282 ms | 22 ms (13x) |
-| Fit, 1,000 rows (log likelihood −0.9) | 9.3 s | 0.56 s (17x) | 8.9 s | 0.75 s (12x) |
-| Fit, 2,000 rows (same log likelihood) | 28.3 s | 2.0 s (14x) | 37.0 s | 8.6 s (4.3x) |
-| Predict with std, 5,000 rows, 200 training | 22 ms | 2.1 ms (10x) | 22 ms | 12 ms (1.8x) |
-| Predict with std, 5,000 rows, 1,000 training | 108 ms | 22 ms (4.9x) | 162 ms | 124 ms (1.3x) |
-| Predict with std, 5,000 rows, 2,000 training | 251 ms | 83 ms (3.0x) | 463 ms | 444 ms (1.0x) |
+| Likelihood + gradient, 200 rows | 5.6 ms | 🟢 0.8 ms (7.2x) | 5.4 ms | 🟢 0.9 ms (6.0x) |
+| Likelihood + gradient, 1,000 rows | 156 ms | 🟢 24 ms (6.4x) | 164 ms | 🟢 31 ms (5.3x) |
+| Likelihood + gradient, 2,000 rows | 572 ms | 🟢 52 ms (11x) | 756 ms | 🟢 182 ms (4.2x) |
+| Fit, 200 rows (log likelihood −0.06) | 401 ms | 🟢 15 ms (27x) | 282 ms | 🟢 22 ms (13x) |
+| Fit, 1,000 rows (log likelihood −0.9) | 9.3 s | 🟢 0.56 s (17x) | 8.9 s | 🟢 0.75 s (12x) |
+| Fit, 2,000 rows (same log likelihood) | 28.3 s | 🟢 2.0 s (14x) | 37.0 s | 🟢 8.6 s (4.3x) |
+| Predict with std, 5,000 rows, 200 training | 22 ms | 🟢 2.1 ms (10x) | 22 ms | 🟢 12 ms (1.8x) |
+| Predict with std, 5,000 rows, 1,000 training | 108 ms | 🟢 22 ms (4.9x) | 162 ms | 🟢 124 ms (1.3x) |
+| Predict with std, 5,000 rows, 2,000 training | 251 ms | 🟢 83 ms (3.0x) | 463 ms | ⚪ 444 ms (1.0x) |
+
+</details>
+
+<details>
+<summary><b>🔭 Bayesian optimization</b></summary>
 
 **Bayesian optimization**: lowest value found minus the true minimum (regret), over 20 seeds, with
 scikit-optimize 0.10.2 and bayesian-optimization 3.4.0 at their defaults unless noted, 10 initial
@@ -359,6 +435,11 @@ points each. The time is for a whole run; the test functions themselves take mic
 | | bayesian-optimization | 4.2e-02 | 1.4e-01 | 4.5e-01 | 8.3 s |
 | | random search | 1.8e+00 | 1.9e+00 | 2.4e+00 | |
 
+</details>
+
+<details>
+<summary><b>🗜️ Embedding compression</b></summary>
+
 **Embedding compression**: 50,000 synthetic 1024-d embeddings (200 clusters in a 96-d subspace
 plus noise, unit length) compressed to 256-d, then exact cosine top-10 for 1000 queries with
 `CosineIndex`. Recall@10 is against the same search on the uncompressed vectors.
@@ -369,6 +450,11 @@ plus noise, unit length) compressed to 256-d, then exact cosine top-10 for 1000 
 | PCA (256-d) | 3,511 ms (scikit-learn: 2,595 ms) | 0.981 | 60.2 ms | 49 MiB |
 | GaussianRandomProjection (256-d) | 46.1 ms | 0.544 | 59.3 ms | 49 MiB |
 | SparseRandomProjection (256-d) | 43.9 ms | 0.544 | 58.5 ms | 49 MiB |
+
+</details>
+
+<details>
+<summary><b>📝 Notes: how to read these numbers, and where kanok loses</b></summary>
 
 Notes:
 
@@ -421,7 +507,11 @@ Notes:
   kanok's PCA fit is slower than scikit-learn's on this float32 data because kanok computes in
   float64: given float64 input, scikit-learn takes 4.2 s and kanok 3.4 s (best of 4).
 
-## Development
+</details>
+
+<a id="development"></a>
+
+## 🛠️ Development
 
 ```bash
 uv venv && source .venv/bin/activate
@@ -436,6 +526,8 @@ If maturin complains that both `VIRTUAL_ENV` and `CONDA_PREFIX` are set, run `un
 Layout: `crates/core` is the pure-Rust library (`kanok-core`), `crates/python` the PyO3 bindings
 (`kanok` on PyPI).
 
-## License
+<a id="license"></a>
+
+## 📄 License
 
 MIT OR Apache-2.0.
