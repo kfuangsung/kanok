@@ -14,6 +14,7 @@ use pyo3::types::PyTuple;
 mod cluster;
 mod decomposition;
 mod ensemble;
+mod gaussian_process;
 mod linear_model;
 mod random_projection;
 mod svm;
@@ -319,6 +320,8 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
         random_projection::random_projection_fit,
         m
     )?)?;
+    m.add_class::<gaussian_process::PyGprModel>()?;
+    m.add_function(wrap_pyfunction!(gaussian_process::gpr_fit, m)?)?;
     m.add_class::<svm::PySvcModel>()?;
     m.add_function(wrap_pyfunction!(svm::svc_fit, m)?)?;
     m.add_class::<svm::PySvrModel>()?;
