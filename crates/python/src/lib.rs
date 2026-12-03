@@ -17,6 +17,7 @@ mod decomposition;
 mod ensemble;
 mod gaussian_process;
 mod linear_model;
+mod manifold;
 mod random_projection;
 mod svm;
 mod tree;
@@ -317,6 +318,8 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<cluster::PyKMeansModel>()?;
     m.add_function(wrap_pyfunction!(cluster::kmeans_fit, m)?)?;
     m.add_function(wrap_pyfunction!(decomposition::pca_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(manifold::tsne_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(manifold::tsne_objective, m)?)?;
     m.add_class::<random_projection::PyRandomProjection>()?;
     m.add_function(wrap_pyfunction!(
         random_projection::random_projection_fit,

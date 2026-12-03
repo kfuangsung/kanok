@@ -218,6 +218,32 @@ def pca_fit(
     random_state: int = 0,
 ) -> dict[str, Any]: ...
 
+# t-SNE: functions behind kanok.manifold.
+def tsne_fit(
+    x: npt.ArrayLike,
+    n_components: int = 2,
+    perplexity: float = 30.0,
+    early_exaggeration: float = 12.0,
+    learning_rate: float | None = None,
+    max_iter: int = 1000,
+    n_iter_without_progress: int = 300,
+    min_grad_norm: float = 1e-7,
+    metric: str = "euclidean",
+    init: str = "pca",
+    init_array: npt.ArrayLike | None = None,
+    method: str = "barnes_hut",
+    angle: float = 0.5,
+    random_state: int = 0,
+) -> dict[str, Any]: ...
+def tsne_objective(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    perplexity: float = 30.0,
+    metric: str = "euclidean",
+    method: str = "barnes_hut",
+    angle: float = 0.5,
+) -> tuple[float, npt.NDArray[np.float64]]: ...
+
 # Random projections: fit function behind kanok.random_projection.
 class RandomProjection:
     def transform(self, x: npt.ArrayLike) -> npt.NDArray[np.float64]: ...

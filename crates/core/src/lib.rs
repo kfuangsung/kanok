@@ -8,6 +8,8 @@ pub mod error;
 pub mod gaussian_process;
 mod linalg;
 pub mod linear_model;
+pub mod manifold;
+mod neighbors;
 pub mod optim;
 pub mod random_projection;
 pub mod retrieval;
