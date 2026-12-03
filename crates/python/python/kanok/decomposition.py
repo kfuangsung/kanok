@@ -13,7 +13,7 @@ import numbers
 import numpy as np
 
 from kanok import _kanok
-from kanok._base import _BaseEstimator, _check_X, _seed, _TransformerMixin
+from kanok._base import _BaseEstimator, _check_device, _check_X, _seed, _TransformerMixin
 
 __all__ = ["PCA"]
 
@@ -31,6 +31,9 @@ class PCA(_TransformerMixin, _BaseEstimator):
         iterated_power: power iterations for ``"randomized"`` (``"auto"``: 7 or 4).
         n_oversamples: extra random directions for ``"randomized"`` (default 10).
         random_state: seed for ``"randomized"``; ``None`` draws from NumPy's RNG.
+        device: ``"cpu"``, or ``"cuda"`` to fit on the GPU in float32 (needs
+            ``kanok-gpu``). Only the randomized solver has a GPU version, so ``"auto"``
+            means that one, and ``n_components`` must be an int or ``None``.
     """
 
     _fitted_attr = "components_"
@@ -44,6 +47,7 @@ class PCA(_TransformerMixin, _BaseEstimator):
         iterated_power="auto",
         n_oversamples: int = 10,
         random_state=None,
+        device: str = "cpu",
     ):
         self.n_components = n_components
         self.whiten = whiten
@@ -51,8 +55,10 @@ class PCA(_TransformerMixin, _BaseEstimator):
         self.iterated_power = iterated_power
         self.n_oversamples = n_oversamples
         self.random_state = random_state
+        self.device = device
 
     def fit(self, X, y=None):
+        gpu = _check_device(self.device)
         X = _check_X(X)
         k = self.n_components
         count = ratio = None
@@ -63,11 +69,16 @@ class PCA(_TransformerMixin, _BaseEstimator):
         elif k is not None:
             raise ValueError(f"n_components must be None, an int or a float in (0, 1), got {k!r}")
         power = None if self.iterated_power == "auto" else int(self.iterated_power)
-        fitted = _kanok.pca_fit(
+        solver = self.svd_solver
+        if gpu:
+            if solver not in ("auto", "randomized"):
+                raise ValueError(f"device='cuda' has only the randomized solver, not {solver!r}")
+            solver = "randomized"
+        fitted = (gpu or _kanok).pca_fit(
             X,
             n_components=count,
             variance_ratio=ratio,
-            svd_solver=self.svd_solver,
+            svd_solver=solver,
             whiten=bool(self.whiten),
             iterated_power=power,
             n_oversamples=int(self.n_oversamples),

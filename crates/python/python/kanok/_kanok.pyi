@@ -183,6 +183,13 @@ def gb_classifier_fit(
 
 # K-means: fit function behind kanok.cluster.
 class KMeansModel:
+    def __init__(
+        self,
+        centers: npt.NDArray[np.float64],
+        labels: npt.NDArray[np.int32],
+        inertia: float,
+        n_iter: int,
+    ) -> None: ...
     @property
     def centers(self) -> npt.NDArray[np.float64]: ...
     @property

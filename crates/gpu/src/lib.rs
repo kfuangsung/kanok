@@ -11,9 +11,14 @@ mod device;
 mod error;
 mod gemm;
 mod index;
+mod kmeans;
+mod pca;
+mod rows;
 
 pub use device::is_available;
 pub use error::GpuError;
 pub use gemm::gemm;
 pub use index::FlatIndex;
 pub use kanok_core::Metric;
+pub use kmeans::kmeans;
+pub use pca::pca;

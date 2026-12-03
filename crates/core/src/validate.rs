@@ -3,12 +3,13 @@
 //! The linear models take `f64` features and the trees take `f32` (like
 //! scikit-learn), so the checks are generic over the [`Real`] element type.
 
-use ndarray::{ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+use rayon::prelude::*;
 
 use crate::KanokError;
 
 /// A float element type: `f32` or `f64`.
-pub(crate) trait Real: Copy {
+pub(crate) trait Real: Copy + Sync {
     fn finite(self) -> bool;
 }
 
@@ -22,6 +23,41 @@ impl Real for f64 {
     fn finite(self) -> bool {
         self.is_finite()
     }
+}
+
+fn all_finite<T: Real>(x: ArrayView2<T>) -> bool {
+    const PARALLEL: usize = 1 << 20;
+    if x.len() < PARALLEL {
+        return x.iter().all(|v| v.finite());
+    }
+    x.axis_iter(Axis(0))
+        .into_par_iter()
+        .all(|row| row.iter().all(|v| v.finite()))
+}
+
+/// The column means of `x` (not empty), and `x` without them, in row-major order.
+pub(crate) fn center(x: ArrayView2<f64>) -> (Array1<f64>, Array2<f64>) {
+    let (n, d) = x.dim();
+    let mean = x.mean_axis(Axis(0)).expect("not empty");
+    let mut out = vec![0.; n * d];
+    out.par_chunks_mut(d)
+        .zip(x.axis_iter(Axis(0)).into_par_iter())
+        .for_each(|(out, row)| {
+            for ((o, v), m) in out.iter_mut().zip(row).zip(&mean) {
+                *o = v - m;
+            }
+        });
+    let out = Array2::from_shape_vec((n, d), out).expect("n * d values");
+    (mean, out)
+}
+
+/// The squared length of each row.
+pub(crate) fn squared_lengths(x: ArrayView2<f64>) -> Array1<f64> {
+    x.axis_iter(Axis(0))
+        .into_par_iter()
+        .map(|r| r.dot(&r))
+        .collect::<Vec<_>>()
+        .into()
 }
 
 /// Checks `x` (`n × d`) and `y` (`n`): matching lengths, non-empty, all finite.
@@ -55,7 +91,7 @@ pub(crate) fn check_features<T: Real>(x: ArrayView2<T>, d: usize) -> Result<(), 
             got: x.ncols(),
         });
     }
-    if !x.iter().all(|v| v.finite()) {
+    if !all_finite(x) {
         return Err(KanokError::InvalidInput(
             "X must not contain NaN or infinity".into(),
         ));

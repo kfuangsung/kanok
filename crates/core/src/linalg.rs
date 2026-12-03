@@ -176,6 +176,26 @@ pub(crate) fn thin_q(a: MatRef<'_, f64>) -> Mat<f64> {
     q
 }
 
+/// `a = u diag(s) vᵀ`.
+pub(crate) struct Svd {
+    pub u: Mat<f64>,
+    pub s: Array1<f64>,
+    pub v: Mat<f64>,
+}
+
+/// The thin SVD of a tall `a` through a QR factorization: much faster than `thin_svd` when `n ≫ d`.
+pub(crate) fn tall_svd(a: MatRef<'_, f64>) -> Result<Svd, KanokError> {
+    let svd = qr_r(a)
+        .thin_svd()
+        .map_err(|e| KanokError::Numerical(format!("SVD failed: {e:?}")))?;
+    let s = (0..a.ncols()).map(|i| svd.S().column_vector()[i]).collect();
+    Ok(Svd {
+        u: thin_q(a) * svd.U(),
+        s,
+        v: svd.V().to_owned(),
+    })
+}
+
 /// An orthonormal basis of the columns of a tall, full-rank `a`.
 ///
 /// Narrow matrices (under 64 columns) use the single-threaded Householder

@@ -21,9 +21,12 @@ use faer::{Mat, MatRef, Side};
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 
 use crate::KanokError;
-use crate::linalg::{as_faer, gram, orthonormalize, qr_r, standard, to_array2};
+use crate::linalg::{as_faer, gram, orthonormalize, qr_r, standard, tall_svd, to_array2};
 use crate::rng::Rng;
 use crate::validate::check_features;
+
+mod offload;
+pub use offload::Device;
 
 /// How many components to keep.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -151,6 +154,19 @@ impl Pca {
 
     pub fn fit(&self, x: ArrayView2<f64>) -> Result<PcaModel, KanokError> {
         let (n, d) = x.dim();
+        let solver = self.resolve_solver(n, d);
+        self.check(x, solver)?;
+        let mean = x.mean_axis(Axis(0)).expect("n >= 2");
+        let mut model = match solver {
+            SvdSolver::Randomized => self.fit_randomized(x, &mean)?,
+            _ => self.fit_exact(x, &mean, solver)?,
+        };
+        model.whiten = self.whiten;
+        Ok(model)
+    }
+
+    fn check(&self, x: ArrayView2<f64>, solver: SvdSolver) -> Result<(), KanokError> {
+        let (n, d) = x.dim();
         if n < 2 || d == 0 {
             return Err(KanokError::InvalidInput(format!(
                 "PCA needs at least 2 samples and 1 feature, got shape {:?}",
@@ -158,7 +174,6 @@ impl Pca {
             )));
         }
         check_features(x, d)?;
-        let solver = self.resolve_solver(n, d);
         let min = n.min(d);
         match self.n_components {
             NComponents::Count(k) if k == 0 || k > min => {
@@ -178,13 +193,7 @@ impl Pca {
             }
             _ => {}
         }
-        let mean = x.mean_axis(Axis(0)).expect("n >= 2");
-        let mut model = match solver {
-            SvdSolver::Randomized => self.fit_randomized(x, &mean)?,
-            _ => self.fit_exact(x, &mean, solver)?,
-        };
-        model.whiten = self.whiten;
-        Ok(model)
+        Ok(())
     }
 
     /// Full SVD or covariance eigendecomposition, then keep `k` components.
@@ -257,6 +266,11 @@ impl Pca {
         })
     }
 
+    fn power_iterations(&self, k: usize, min: usize) -> usize {
+        self.iterated_power
+            .unwrap_or(if (k as f64) < 0.1 * min as f64 { 7 } else { 4 })
+    }
+
     /// Randomized SVD (scikit-learn's `_randomized_svd` with QR-normalized
     /// power iterations).
     fn fit_randomized(
@@ -281,13 +295,7 @@ impl Pca {
         let m = m_owned.as_ref();
         let (rows, cols) = m.shape();
         let l = (k + self.n_oversamples).min(rows.min(cols));
-        let n_iter = self
-            .iterated_power
-            .unwrap_or(if (k as f64) < 0.1 * n.min(d) as f64 {
-                7
-            } else {
-                4
-            });
+        let n_iter = self.power_iterations(k, n.min(d));
 
         // Range finder: Q spans (approximately) the top-l column space of M.
         let mut rng = Rng::new(self.random_state);
@@ -300,17 +308,15 @@ impl Pca {
         }
         let q = orthonormalize(q.as_ref());
         // Project and decompose the small l × cols matrix.
-        let b = q.transpose() * m;
-        let svd = b
-            .thin_svd()
-            .map_err(|e| KanokError::Numerical(format!("SVD failed: {e:?}")))?;
-        let s: Array1<f64> = (0..k).map(|i| svd.S().column_vector()[i]).collect();
+        let b = m.transpose() * &q;
+        let svd = tall_svd(b.as_ref())?;
+        let s = svd.s.slice(ndarray::s![..k]).to_owned();
         let mut vt = if transpose {
             // M = Xᵀ, so X's right singular vectors are M's left ones: Q·Û.
-            let u = &q * svd.U();
+            let u = &q * svd.v;
             Array2::from_shape_fn((k, d), |(i, j)| u[(j, i)])
         } else {
-            Array2::from_shape_fn((k, d), |(i, j)| svd.V()[(j, i)])
+            Array2::from_shape_fn((k, d), |(i, j)| svd.u[(j, i)])
         };
         flip_signs(&mut vt);
         let variance = s.mapv(|v| v * v / (n as f64 - 1.));

@@ -14,3 +14,9 @@ impl GpuError {
         Self::Device(error.to_string())
     }
 }
+
+impl From<kanok_core::KanokError> for GpuError {
+    fn from(error: kanok_core::KanokError) -> Self {
+        Self::InvalidInput(error.to_string())
+    }
+}

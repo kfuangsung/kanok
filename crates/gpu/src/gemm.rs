@@ -37,6 +37,21 @@ mod kernels {
     }
 }
 
+/// `x y`, staying on the GPU.
+pub(crate) fn multiply(
+    x: &Arc<Tensor<f32>>,
+    y: &Arc<Tensor<f32>>,
+    shape: [usize; 2],
+) -> Result<Tensor<f32>, GpuError> {
+    let z = api::zeros::<f32>(&shape).partition(TILE);
+    let generics = [TILE[0], TILE[1], INNER].map(|n| n.to_string()).to_vec();
+    let (z, _, _) = kernels::multiply(z, x.clone(), y.clone())
+        .generics(generics)
+        .sync()
+        .map_err(GpuError::device)?;
+    Ok(z.unpartition())
+}
+
 /// The matrix product `a b` on the GPU.
 pub fn gemm(a: ArrayView2<f32>, b: ArrayView2<f32>) -> Result<Array2<f32>, GpuError> {
     if a.ncols() != b.nrows() {
@@ -51,14 +66,7 @@ pub fn gemm(a: ArrayView2<f32>, b: ArrayView2<f32>) -> Result<Array2<f32>, GpuEr
         return Ok(Array2::zeros((shape[0], shape[1])));
     }
     let (x, y) = (Arc::new(upload(a)?), Arc::new(upload(b)?));
-    let z = api::zeros::<f32>(&shape).partition(TILE);
-    let generics = [TILE[0], TILE[1], INNER].map(|n| n.to_string()).to_vec();
-    let (z, _, _) = kernels::multiply(z, x, y)
-        .generics(generics)
-        .sync()
-        .map_err(GpuError::device)?;
-    let host = z
-        .unpartition()
+    let host = multiply(&x, &y, shape)?
         .to_host_vec()
         .sync()
         .map_err(GpuError::device)?;
