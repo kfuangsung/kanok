@@ -14,6 +14,7 @@ Retrieval and classic ML algorithms, written from scratch in 🦀 Rust:
 - 🧭 **Support vector machines:** classification and regression
 - 🎯 **Gaussian process regression** and **Bayesian optimization**
 - 🧩 **Unsupervised:** k-means, PCA, random projections
+- 🗺️ **Maps:** t-SNE (Barnes–Hut, exact) and UMAP
 
 ```bash
 cargo add kanok-core   # Rust 1.88+
@@ -39,6 +40,9 @@ let clf = LogisticRegression::new().c(1.0).fit(x.view(), labels01.view())?;
 use kanok_core::ensemble::GradientBoostingRegressor;
 let gb = GradientBoostingRegressor::new().learning_rate(0.1).fit(x32.view(), y.view())?; // f32 X
 let y_hat = gb.predict(x32_test.view())?;
+
+use kanok_core::manifold::Umap;
+let map = Umap::new().fit(x.view())?.embedding;   // (n, 2)
 
 use kanok_core::bayes_opt::{BayesOpt, Dimension};
 let mut opt = BayesOpt::new(vec![Dimension::log_uniform(1e-5, 1e-1)]);

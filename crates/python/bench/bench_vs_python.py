@@ -443,6 +443,146 @@ def bench_bayes_opt(n_seeds: int) -> None:
             bayes_opt_rows.append((name, method, *q, f"{t:.2f} s"))
 
 
+manifold_rows: list[tuple[str, ...]] = []
+
+
+def neighbors_kept(X: np.ndarray, Y: np.ndarray, k: int = 15, sample: int = 5_000) -> float:
+    """Fraction of each row's k nearest neighbors that are among its k nearest in the map."""
+    from sklearn.neighbors import NearestNeighbors
+
+    ids = np.random.default_rng(0).choice(len(X), min(sample, len(X)), replace=False)
+    near = [
+        NearestNeighbors(n_neighbors=k + 1, algorithm="brute").fit(Z).kneighbors(Z[ids], return_distance=False)
+        for Z in (X, Y)
+    ]
+    kept = [len((set(a) & set(b)) - {i}) for i, a, b in zip(ids, *near)]
+    return float(np.mean(kept)) / k
+
+
+def label_accuracy(Y: np.ndarray, labels: np.ndarray, sample: int = 5_000) -> float:
+    """Fraction of 5 nearest neighbors in the map that share the row's label."""
+    from sklearn.neighbors import NearestNeighbors
+
+    ids = np.random.default_rng(0).choice(len(Y), min(sample, len(Y)), replace=False)
+    near = NearestNeighbors(n_neighbors=6).fit(Y).kneighbors(Y[ids], return_distance=False)[:, 1:]
+    return float(np.mean(labels[near] == labels[ids][:, None]))
+
+
+def bench_manifold(s: int) -> None:
+    """t-SNE and UMAP. MNIST comes from OpenML, or from $KANOK_MNIST (an .npz with X, y).
+
+    Run with OMP_WAIT_POLICY=passive: otherwise openTSNE and umap-learn wait in busy
+    loops, and a single busy core makes 16 threads up to 5x slower.
+    For one thread: RAYON_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+    NUMBA_NUM_THREADS=1 KANOK_JOBS=1.
+    """
+    import warnings
+
+    try:
+        import openTSNE
+        import umap
+        from sklearn.datasets import fetch_openml, load_digits
+        from sklearn.manifold import TSNE as SKTSNE
+    except ImportError:
+        return
+    warnings.simplefilter("ignore")
+    jobs = int(os.environ.get("KANOK_JOBS", -1))
+    if path := os.environ.get("KANOK_MNIST"):
+        mnist = np.load(path)
+        mnist, mnist_y = mnist["X"], mnist["y"]
+    else:
+        mnist, mnist_y = fetch_openml("mnist_784", version=1, as_frame=False, return_X_y=True)
+        mnist, mnist_y = mnist.astype(np.float32), mnist_y.astype(int)
+    order = np.random.default_rng(0).permutation(len(mnist))
+    mnist, mnist_y = mnist[order], mnist_y[order]
+    digits, digits_y = load_digits(return_X_y=True)
+
+    def case(task, X, y, runs, repeat):
+        """Times every library in turn, `repeat` rounds; quality is of the last round."""
+        times, maps = {k: [] for k in runs}, {}
+        for _ in range(repeat):
+            for name, run in runs.items():
+                time.sleep(0.5)
+                t = time.perf_counter()
+                maps[name] = np.asarray(run())
+                times[name].append(time.perf_counter() - t)
+        for name, t in times.items():
+            Y = maps[name]
+            kept, acc = neighbors_kept(X, Y), label_accuracy(Y, y)
+            manifold_rows.append((task, name, fmt(min(t)), fmt(float(np.median(t))), f"{kept:.3f}", f"{acc:.3f}"))
+            print(*manifold_rows[-1], file=sys.stderr, flush=True)
+
+    # numba compiles on first use: warm every path on small data first.
+    small, large = digits[:500], np.random.default_rng(0).normal(size=(5_000, 20))
+    for X in (small, large):
+        for seed in (None, 0):
+            umap.UMAP(random_state=seed, n_jobs=1 if seed is not None else jobs, n_epochs=20).fit(X).transform(X[:100] + 1.0)
+    openTSNE.TSNE(n_jobs=jobs, n_iter=50).fit(small)
+
+    tsne = {
+        "kanok": lambda X, s: kanok.TSNE(random_state=s).fit_transform(X),
+        "scikit-learn": lambda X, s: SKTSNE(random_state=s, n_jobs=jobs).fit_transform(X),
+        "openTSNE": lambda X, s: openTSNE.TSNE(random_state=s, n_jobs=jobs).fit(X),
+    }
+    umaps = {
+        "kanok": lambda X, seed: kanok.UMAP(random_state=seed),
+        "umap-learn": lambda X, seed: umap.UMAP(random_state=seed, n_jobs=1 if seed is not None else jobs),
+    }
+    for name, X, y, repeat in [
+        ("digits, 1,797 x 64", digits, digits_y, 3),
+        (f"MNIST, {10_000 // s:,} x 784", mnist[: 10_000 // s], mnist_y[: 10_000 // s], 3),
+        (f"MNIST, {70_000 // s:,} x 784", mnist[: 70_000 // s], mnist_y[: 70_000 // s], 1),
+    ]:
+        # scikit-learn takes several minutes on all of MNIST.
+        runs = {k: (lambda f=f: f(X, 0)) for k, f in tsne.items() if len(X) <= 10_000 or k != "scikit-learn"}
+        case(f"t-SNE, {name}", X, y, runs, repeat)
+        for seed, label in [(None, "all threads"), (0, "seeded")]:
+            runs = {k: (lambda f=f: f(X, seed).fit_transform(X)) for k, f in umaps.items()}
+            case(f"UMAP ({label}), {name}", X, y, runs, 3 if len(X) <= 10_000 else 2)
+
+    # Placing new rows, and the neighbor search on its own.
+    train, new, new_y = mnist[: 10_000 // s], mnist[-1_000:], mnist_y[-1_000:]
+    fitted = {k: f(train, 0).fit(train) for k, f in umaps.items()}
+    for f in fitted.values():
+        f.transform(new[:10])
+    case(f"UMAP transform, 1,000 new rows on {len(train):,}", new, new_y, {k: (lambda f=f: f.transform(new)) for k, f in fitted.items()}, 3)
+    bench_neighbors(mnist[: 70_000 // s], jobs)
+
+
+neighbor_rows: list[tuple[str, ...]] = []
+
+
+def bench_neighbors(x: np.ndarray, jobs: int) -> None:
+    """UMAP's 15 nearest neighbors of every row: time and recall."""
+    import pynndescent
+
+    truth = None
+    sample = np.arange(0, len(x), max(len(x) // 1_000, 1))
+
+    def hnsw():
+        index = kanok.HNSW(dim=x.shape[1], metric="euclidean", ef_construction=100)
+        index.add(x, parallel=True)
+        return index.search(x, 15, ef=60)[0]
+
+    def descent():
+        return pynndescent.NNDescent(x, n_neighbors=15, n_jobs=jobs).neighbor_graph[0]
+
+    from sklearn.neighbors import NearestNeighbors
+
+    truth = NearestNeighbors(n_neighbors=15, algorithm="brute").fit(x).kneighbors(x[sample], return_distance=False)
+    pynndescent.NNDescent(x[:2_000], n_neighbors=15, n_jobs=jobs)
+    for name, run in [("kanok HNSW (parallel build)", hnsw), ("pynndescent", descent)]:
+        times = []
+        for _ in range(2):
+            time.sleep(0.5)
+            t = time.perf_counter()
+            found = run()
+            times.append(time.perf_counter() - t)
+        recall = np.mean([len(set(a) & set(b)) / 15 for a, b in zip(found[sample], truth)])
+        neighbor_rows.append((f"{len(x):,} x {x.shape[1]}", name, fmt(min(times)), f"{recall:.3f}"))
+        print(*neighbor_rows[-1], file=sys.stderr, flush=True)
+
+
 SECTIONS = {
     "bm25": lambda s: bench_bm25(50_000 // s, 100),
     "cosine": lambda s: bench_cosine(100_000 // s, 384, 100),
@@ -454,6 +594,7 @@ SECTIONS = {
     "svm": bench_svm,
     "gp": bench_gaussian_process,
     "bayes_opt": lambda s: bench_bayes_opt(20 // s),
+    "manifold": bench_manifold,
 }
 
 
@@ -472,6 +613,16 @@ def main() -> None:
         print("|---|---|---|---|")
     for task, base, ours, speed in rows:
         print(f"| {task} | {base} | {ours.removeprefix('kanok: ')} | {speed} |")
+    if manifold_rows:
+        print("\n| Task | Library | Time | Median | Neighbors kept | Label accuracy |")
+        print("|---|---|---|---|---|---|")
+    for r in manifold_rows:
+        print("| " + " | ".join(r) + " |")
+    if neighbor_rows:
+        print("\n| Neighbor search, 15 per row | Method | Time | Recall |")
+        print("|---|---|---|---|")
+    for r in neighbor_rows:
+        print("| " + " | ".join(r) + " |")
     if compression_rows:
         print("\n| Compression | Fit time | Recall@10 | 1000 cosine queries | Index size |")
         print("|---|---|---|---|---|")

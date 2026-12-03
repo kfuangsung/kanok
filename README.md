@@ -26,8 +26,8 @@
 | 🧭 | **Support vector machines** | `SVC`, `SVR` (linear, RBF, polynomial, sigmoid kernels) | ✅ |
 | 🎯 | **Gaussian processes** | GP regression, Bayesian optimization | ✅ |
 | 🧩 | **Unsupervised** | k-means, PCA, random projections | ✅ |
-| 🗺️ | **Maps** | t-SNE, UMAP | 🚧 next |
-| ⚡ | **GPU** | CUDA versions | 🔜 later |
+| 🗺️ | **Maps** | t-SNE, UMAP | ✅ |
+| ⚡ | **GPU** | CUDA versions | 🚧 next |
 
 | 📦 Package | What it is |
 |---|---|
@@ -49,6 +49,9 @@ On 16 threads, one machine, speed-up over the library named. 🟢 faster · ⚪ 
 | 🌳 | GradientBoostingClassifier fit | scikit-learn | 🟢 5.8x |
 | 🧭 | SVC RBF fit, 20,000 rows | scikit-learn (single-threaded) | 🟢 1.8x (🔴 0.6x on 1 thread) |
 | 🎯 | GP fit, 2,000 rows | scikit-learn | 🟢 14x |
+| 🗺️ | t-SNE fit, 10,000 rows of MNIST | scikit-learn | 🟢 4.5x |
+| 🗺️ | UMAP fit, 10,000 rows of MNIST | umap-learn | ⚪ 0.9x |
+| 🗺️ | UMAP fit, all 70,000 rows of MNIST | umap-learn | 🔴 0.6x |
 | 🧩 | KMeans fit, k=100 | scikit-learn | ⚪ 1.2x |
 | 🧩 | PCA fit, `covariance_eigh` | scikit-learn | 🔴 0.7x |
 
@@ -94,9 +97,9 @@ index = kanok.CosineIndex(emb)
 idx, sims = index.search(emb[0], 10)        # one query: (k,)
 idx, sims = index.search(emb[:100], 10)     # batch: (100, k)
 
-# HNSW approximate nearest neighbors (cosine)
+# HNSW approximate nearest neighbors; metric="cosine" (default) or "euclidean"
 hnsw = kanok.HNSW(dim=384, m=16, ef_construction=200, seed=42)
-hnsw.add(emb)
+hnsw.add(emb)                               # or add(emb, parallel=True): all cores
 idx, sims = hnsw.search(emb[:100], 10, ef=64)  # higher ef: better recall, slower
 ```
 
@@ -229,6 +232,43 @@ Z = rp.transform(X)
 All three work in scikit-learn pipelines (`fit_transform`, `get_feature_names_out`).
 Inputs are cast to `float64`.
 
+<a id="maps"></a>
+
+### 🗺️ Maps: t-SNE and UMAP
+
+```python
+from kanok import TSNE, UMAP
+
+Y = TSNE(perplexity=30, random_state=0).fit_transform(X)        # scikit-learn's parameters
+
+umap = UMAP(n_neighbors=15, min_dist=0.1, metric="cosine", random_state=0).fit(X)
+umap.embedding_                                                 # (n, 2) float32
+umap.transform(X_new)                                           # place new rows
+```
+
+<p align="center">
+  <img alt="Map of 17,452 newsgroup posts. Newsgroups on related topics lie next to each other: computers at the bottom left, sports at the right, religion at the top left; short or vague posts mix in the middle." src="https://raw.githubusercontent.com/kfuangsung/kanok/main/docs/images/document_map.png" width="760">
+</p>
+
+[`examples/document_map.py`](https://github.com/kfuangsung/kanok/blob/main/examples/document_map.py):
+20 newsgroups → TF-IDF → kanok PCA (2.8 s) → kanok UMAP (4.4 s). Trustworthiness is 0.927 (against
+the 100 PCA components, on 5,000 posts). The 10 nearest posts give the right newsgroup for 50% of
+the posts on the 2-d map, 59% on the 100 components, and 20% on a 2-d PCA; the largest newsgroup is
+5.5% of the posts. TF-IDF stands in for a neural embedding model; posts with little text land in the
+middle.
+
+⚠️ **Differences from the references:**
+
+- `TSNE` in 3-D follows the true gradient of the KL divergence; scikit-learn's Barnes–Hut code
+  uses another kernel exponent there, so 3-D maps differ. 2-D is the same.
+- `UMAP` supports the parameters `n_neighbors`, `n_components`, `metric` (euclidean, cosine),
+  `n_epochs`, `learning_rate`, `init`, `min_dist`, `spread`, `negative_sample_rate` and
+  `random_state`, and umap-learn's classic layout. Without `random_state` all threads move points
+  at once: faster, not reproducible.
+- Maps aren't point-for-point equal to umap-learn's: the random numbers differ. Above 10,000
+  rows, neighbors come from kanok's HNSW instead of pynndescent.
+- Not supported: t-SNE `transform`, supervised or parametric UMAP, other metrics, sparse input.
+
 <a id="rust"></a>
 
 ## 🦀 Rust
@@ -268,6 +308,12 @@ use kanok_core::decomposition::{NComponents, Pca};
 let km = KMeans::new(8).random_state(0).fit(x.view())?;   // km.labels, km.centers
 let pca = Pca::new(NComponents::Count(50)).fit(x.view())?;
 let z = pca.transform(x.view())?;
+
+use kanok_core::manifold::{Metric, Tsne, Umap};
+
+let tsne = Tsne::new().perplexity(30.).fit(x.view())?;     // tsne.embedding, tsne.kl_divergence
+let umap = Umap::new().metric(Metric::Cosine).fit(x.view())?;
+let placed = umap.transform(x_new.view())?;
 
 use kanok_core::svm::{Kernel, Svc, Svr};
 
@@ -309,7 +355,12 @@ let (mean, std) = gp.predict_std(x_test.view(), true)?;
 | BayesianOptimizer | mpmath (60 digits); Branin, Hartmann-6 | log EI within 1e-12 from z = 10 to −1e8; median regret over 5 seeds below a threshold and well below random search's; replaying observations gives the same suggestion |
 | KMeans | scikit-learn, same starting centers (incl. weights, an empty cluster) | same labels and `n_iter_`, centers within 1e-10 (observed ~1e-15); k-means++ / random: best of 10 within 1% inertia |
 | PCA | scikit-learn's same solver (`full`, `covariance_eigh`), tall / wide / square | same signs; components within 1e-8 (observed ~1e-15), variances within 1e-8; `randomized` within 1e-6 of the exact answer on a decaying spectrum |
+| TSNE | scikit-learn | exact and Barnes–Hut divergence and gradient at fixed maps; gradient against central differences; 300 exact steps from the same start within 1e-5 or 1e-4 (observed below 1e-7) at settings where the path isn't chaotic; digits: mean KL divergence over 3 seeds within 0.03 of scikit-learn's and trustworthiness within 0.003 |
+| UMAP | umap-learn 0.6, given the same exact neighbors | bandwidths within 1e-3 and graph weights within 1e-3 (it works in `float32`), curve `a, b` within 1e-5; trustworthiness and label accuracy on digits, mean of 3 seeds, no worse beyond 0.005 and 0.01 |
+| HNSW, Euclidean and parallel build | exact search | recall@10 ≥ 0.95; the parallel graph is the same on 1 and 7 threads |
 | Random projections | scikit-learn | same Johnson–Lindenstrauss size; entry distributions and density; >99% of distances within (1 ± ε) |
+
+The umap-learn tests run on one CI job (Ubuntu, Python 3.13) and are skipped without it.
 
 `rank_bm25.BM25Okapi` uses a different IDF (with an epsilon floor), so it appears only in the
 speed benchmark.
@@ -412,6 +463,45 @@ runs alternating between the libraries. Each library on 16 threads, then on one
 </details>
 
 <details>
+<summary><b>🗺️ t-SNE and UMAP</b></summary>
+
+**t-SNE and UMAP** on the scikit-learn digits and MNIST, with scikit-learn 1.9, openTSNE 1.0.4 and
+umap-learn 0.6, each with its defaults. numba is compiled beforehand. Minimum of 3 rounds in which
+the libraries take turns (all of MNIST: 2 rounds for UMAP, 1 for t-SNE), on 16 threads and then on
+one; the speed-up is the other library's time over kanok's. scikit-learn wasn't run on all of
+MNIST. `OMP_WAIT_POLICY=passive` is set, which the other libraries need (see the notes).
+
+| Task | Other library | Its time, 16 threads | kanok, 16 threads | Its time, 1 thread | kanok, 1 thread |
+|---|---|---|---|---|---|
+| t-SNE, digits, 1,797 x 64 | scikit-learn | 1.75 s | 🟢 0.50 s (3.5x) | 4.4 s | 🟢 1.3 s (3.5x) |
+| t-SNE, digits, 1,797 x 64 | openTSNE | 1.19 s | 🟢 0.50 s (2.4x) | 3.6 s | 🟢 1.3 s (2.9x) |
+| t-SNE, MNIST, 10,000 x 784 | scikit-learn | 12.7 s | 🟢 2.9 s (4.5x) | 40.6 s | 🟢 14.3 s (2.8x) |
+| t-SNE, MNIST, 10,000 x 784 | openTSNE | 22.0 s | 🟢 2.9 s (7.7x) | 27.4 s | 🟢 14.3 s (1.9x) |
+| t-SNE, MNIST, 70,000 x 784 | openTSNE | 54.9 s | ⚪ 48.8 s (1.1x) | 121 s | 🔴 273 s (0.4x) |
+| UMAP, digits, 1,797 x 64 | umap-learn | 0.31 s | 🟢 0.24 s (1.3x) | 1.4 s | 🟢 0.96 s (1.5x) |
+| UMAP, MNIST, 10,000 x 784 | umap-learn | 1.25 s | ⚪ 1.39 s (0.9x) | 7.5 s | ⚪ 9.2 s (0.8x) |
+| UMAP, MNIST, 70,000 x 784 | umap-learn | 5.1 s | 🔴 8.6 s (0.6x) | 27.1 s | 🔴 52.5 s (0.5x) |
+| UMAP, seeded, digits, 1,797 x 64 | umap-learn | 1.45 s | 🟢 0.95 s (1.5x) | 1.4 s | 🟢 0.95 s (1.5x) |
+| UMAP, seeded, MNIST, 10,000 x 784 | umap-learn | 7.7 s | 🟢 6.1 s (1.3x) | 7.7 s | ⚪ 9.1 s (0.8x) |
+| UMAP, seeded, MNIST, 70,000 x 784 | umap-learn | 26.7 s | ⚪ 22.6 s (1.2x) | 27.1 s | 🔴 52.4 s (0.5x) |
+| UMAP transform, 1,000 new rows on 10,000 | umap-learn | 0.21 s | ⚪ 0.24 s (0.9x) | 0.21 s | 🔴 0.53 s (0.4x) |
+| Neighbor search alone, 15 per row, 70,000 x 784 | pynndescent | 0.55 s (recall 0.992) | 🔴 6.4 s (0.1x, recall 0.998) | 3.1 s (recall 0.990) | 🔴 36.1 s (0.1x, recall 0.998) |
+
+Quality, 16 threads, up to 5,000 sampled rows: the share of a row's 15 nearest neighbors that are
+still among its 15 nearest on the map, and how often a 5-nearest-neighbor label on the map is right.
+
+| Map | kanok | Others |
+|---|---|---|
+| t-SNE, digits | 0.592 / 0.983 | scikit-learn 0.592 / 0.983, openTSNE 0.592 / 0.984 |
+| t-SNE, MNIST 10,000 | 0.411 / 0.921 | scikit-learn 0.411 / 0.922, openTSNE 0.409 / 0.923 |
+| t-SNE, MNIST 70,000 | 0.352 / 0.960 | openTSNE 0.352 / 0.962 |
+| UMAP, digits | 0.538 / 0.981 | umap-learn 0.535 / 0.983 |
+| UMAP, MNIST 10,000 | 0.276 / 0.894 | umap-learn 0.275 / 0.897 |
+| UMAP, MNIST 70,000 | 0.120 / 0.948 | umap-learn 0.120 / 0.948 |
+
+</details>
+
+<details>
 <summary><b>🔭 Bayesian optimization</b></summary>
 
 **Bayesian optimization**: lowest value found minus the true minimum (regret), over 20 seeds, with
@@ -462,8 +552,8 @@ Notes:
 - **One cosine query** is limited by memory bandwidth, so it ties with NumPy. Batches win because
   each block of stored vectors is read once per tile of up to 256 queries.
 - **HNSW** uses clustered data (closer to real embeddings). On pure 128-d Gaussian noise, recall is
-  much lower for kanok and hnswlib alike. kanok is still slower than hnswlib's hand-tuned C++;
-  parallel build and a flatter link layout are the next steps.
+  much lower for kanok and hnswlib alike. kanok is still slower than hnswlib's hand-tuned C++
+  on one thread; `add(parallel=True)` builds on all cores.
 - **Linear models** fit `make_regression` / `make_classification` data. LinearRegression runs QR
   then an SVD of the small `R` factor (as LAPACK does); Ridge solves the `d × d` normal equations
   by Cholesky. The LogisticRegression coefficient difference (1e-4) is scikit-learn's L-BFGS
@@ -498,6 +588,18 @@ Notes:
   features irrelevant), kanok's log likelihood was lower by more than 1e-3 in 14 (by 0.97 at most)
   and higher in 65. The benchmark pauses before each run: without it, OpenBLAS threads
   still spinning after scikit-learn's run made kanok's 200-row fit take 115 ms instead of 15 ms.
+- **t-SNE**: Barnes–Hut takes `O(n log n)` per step; openTSNE switches to an FFT method from 10,000
+  rows, which is why it wins on one thread at 70,000. Its 22 s at 10,000 rows don't depend on the
+  thread count (measured with 4, 8 and 16).
+- **UMAP**'s slow spot is the neighbor search: on all of MNIST, building and searching the HNSW
+  index alone takes 6.4 s, and pynndescent's NN-descent 0.55 s. Cheaper index settings (as low as
+  2.6 s) keep 0.98 to 0.996 recall on MNIST but only 0.82 to 0.96 on 50,000 x 50 clustered data, so
+  the settings are unchanged. Seeded UMAP moves points on one thread in both libraries.
+- **UMAP on tiny, separate clusters**: with 1,000 rows in 20 unconnected clusters, the parallel
+  layout took as long as one thread (0.6 s; 0.2 s from a random start). The cause isn't known.
+- **OpenMP waiting**: with the default policy, 16 threads on this machine made openTSNE take 5 s
+  and umap-learn 1.4 s on digits, against 1.2 s and 0.3 s with `OMP_WAIT_POLICY=passive`, because
+  waiting threads spin.
 - **Bayesian optimization** gets stuck in a local minimum for some seeds on Hartmann-6: kanok's
   worst seed is worse than scikit-optimize EI's or bayesian-optimization's, although its median is
   better. Two functions are a small sample; noisy or higher-dimensional problems may differ.
@@ -515,7 +617,7 @@ Notes:
 
 ```bash
 uv venv && source .venv/bin/activate
-uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn
+uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn   # umap-learn for its tests
 maturin develop --release -m crates/python/Cargo.toml
 pytest crates/python/tests
 cargo test --workspace
