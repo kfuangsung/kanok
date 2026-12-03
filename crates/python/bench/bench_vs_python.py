@@ -1,6 +1,6 @@
 """Speed of kanok vs the usual Python tools. Prints a Markdown table.
 
-    python crates/python/bench/bench_vs_python.py [--quick]
+    python crates/python/bench/bench_vs_python.py [--quick] [--only SECTION ...]
 """
 
 from __future__ import annotations
@@ -301,12 +301,17 @@ def bench_compression(n: int, dim: int, k: int, n_queries: int) -> None:
         compression_rows.append((f"{name} ({k}-d)", fmt(t_fit), f"{recall:.3f}", fmt(t_q), f"{small.nbytes / 2**20:,.0f} MiB"))
 
 
-def alternate(ref, ours, repeat: int) -> tuple[list[float], list[float]]:
-    """Wall times of both, alternating run by run so that drift hits both alike."""
+def alternate(ref, ours, repeat: int, pause: float = 0.0) -> tuple[list[float], list[float]]:
+    """Wall times of both, alternating run by run so that drift hits both alike.
+
+    ``pause`` (seconds before each run) keeps OpenBLAS threads that are still
+    spinning after a NumPy/SciPy call from slowing down the next run.
+    """
     ref(), ours()
     t_ref, t_ours = [], []
     for _ in range(repeat):
         for fn, times in ((ref, t_ref), (ours, t_ours)):
+            time.sleep(pause)
             t = time.perf_counter()
             fn()
             times.append(time.perf_counter() - t)
@@ -347,28 +352,135 @@ def bench_svm(s: int) -> None:
         case("SVR rbf", kanok.SVR(), sk.SVR(), X, y, 5)
 
 
+def bench_gaussian_process(s: int) -> None:
+    """Run with OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 for one thread each."""
+    import warnings
+
+    try:
+        from sklearn.gaussian_process import GaussianProcessRegressor
+        from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
+    except ImportError:
+        return
+
+    def case(name, f, g, repeat):
+        a, b = alternate(f, g, repeat, pause=0.3)
+        medians = f"medians {fmt(float(np.median(a)))}, {fmt(float(np.median(b)))}"
+        row(f"{name} ({medians})", "scikit-learn", min(a), min(b))
+
+    warnings.simplefilter("ignore")
+    rng = np.random.default_rng(0)
+    for n in (200, 1_000, 2_000):
+        n //= s
+        X, X_test = rng.random((n, 5)), rng.random((5_000, 5))
+        y = np.sin(4 * X[:, 0]) + X[:, 1] * X[:, 2] + 0.1 * rng.standard_normal(n)
+        ours = kanok.GaussianProcessRegressor("matern52", ard=True, noise=0.1)
+        ref = GaussianProcessRegressor(ConstantKernel() * Matern(np.ones(5), nu=2.5) + WhiteKernel(0.1))
+        ours.fit(X, y), ref.fit(X, y)
+        diff = ours.log_marginal_likelihood_value_ - ref.log_marginal_likelihood_value_
+        repeat = 3 if n >= 1_000 else 7
+        theta = ref.kernel_.theta
+        case(
+            f"GP likelihood + gradient, {n:,} x 5",
+            lambda: ref.log_marginal_likelihood(theta, eval_gradient=True),
+            lambda: ours.log_marginal_likelihood(theta, eval_gradient=True),
+            repeat,
+        )
+        name = f"GP fit, {n:,} x 5 (log likelihood {diff:+.1e})"
+        case(name, lambda: ref.fit(X, y), lambda: ours.fit(X, y), repeat)
+        case(
+            f"GP predict with std, 5,000 rows, {n:,} training",
+            lambda: ref.predict(X_test, return_std=True),
+            lambda: ours.predict(X_test, return_std=True),
+            repeat,
+        )
+
+
+bayes_opt_rows: list[tuple[str, ...]] = []
+
+
+def bench_bayes_opt(n_seeds: int) -> None:
+    """Lowest value found minus the true minimum, over seeds."""
+    import warnings
+
+    try:
+        import skopt
+        from bayes_opt import BayesianOptimization
+    except ImportError:
+        return
+    from test_bayes_opt import BRANIN_BOUNDS, BRANIN_MIN, HARTMANN6_MIN, branin, hartmann6, random_search
+
+    from kanok.bayes_opt import minimize
+
+    def bayesian_optimization(f, bounds, n, seed):
+        names = [f"x{i}" for i in range(len(bounds))]
+        opt = BayesianOptimization(
+            lambda **kw: -f(np.array([kw[k] for k in names])), dict(zip(names, bounds)), random_state=seed, verbose=0
+        )
+        opt.maximize(init_points=10, n_iter=n - 10)
+        return -opt.max["target"]
+
+    methods = {
+        "kanok EI": lambda f, b, n, s: minimize(f, b, n_calls=n, random_state=s).fun,
+        "kanok EI, noise=0": lambda f, b, n, s: minimize(f, b, n_calls=n, random_state=s, noise=0.0).fun,
+        "kanok LCB": lambda f, b, n, s: minimize(f, b, n_calls=n, random_state=s, acq_func="lcb").fun,
+        "scikit-optimize (default, hedge)": lambda f, b, n, s: skopt.gp_minimize(f, b, n_calls=n, random_state=s).fun,
+        "scikit-optimize EI": lambda f, b, n, s: skopt.gp_minimize(
+            f, b, n_calls=n, random_state=s, acq_func="EI"
+        ).fun,
+        "bayesian-optimization": bayesian_optimization,
+        "random search": random_search,
+    }
+    warnings.simplefilter("ignore")
+    for name, f, bounds, lowest, n in [
+        ("Branin (2-d, 35 calls)", branin, BRANIN_BOUNDS, BRANIN_MIN, 35),
+        ("Hartmann-6 (6-d, 60 calls)", hartmann6, [(0.0, 1.0)] * 6, HARTMANN6_MIN, 60),
+    ]:
+        for method, run in methods.items():
+            t = time.perf_counter()
+            regret = np.array([run(f, bounds, n, seed) - lowest for seed in range(n_seeds)])
+            t = (time.perf_counter() - t) / n_seeds
+            q = [f"{v:.1e}" for v in np.quantile(regret, [0.5, 0.75, 1.0])]
+            bayes_opt_rows.append((name, method, *q, f"{t:.2f} s"))
+
+
+SECTIONS = {
+    "bm25": lambda s: bench_bm25(50_000 // s, 100),
+    "cosine": lambda s: bench_cosine(100_000 // s, 384, 100),
+    "hnsw": lambda s: bench_hnsw(50_000 // s, 128, 1000),
+    "linear": lambda s: bench_linear_models(100_000 // s, 100),
+    "trees": lambda s: bench_trees(100_000 // s, 20_000 // s, 20),
+    "unsupervised": bench_unsupervised,
+    "compression": lambda s: bench_compression(50_000 // s, 1024, 256, 1000),
+    "svm": bench_svm,
+    "gp": bench_gaussian_process,
+    "bayes_opt": lambda s: bench_bayes_opt(20 // s),
+}
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--quick", action="store_true", help="smaller sizes")
-    s = 10 if p.parse_args().quick else 1
+    p.add_argument("--only", nargs="+", choices=SECTIONS, help="sections to run")
+    args = p.parse_args()
+    s = 10 if args.quick else 1
     print(f"threads: {os.cpu_count()}, numpy {np.__version__}, kanok {kanok.__version__}", file=sys.stderr)
-    bench_bm25(50_000 // s, 100)
-    bench_cosine(100_000 // s, 384, 100)
-    bench_hnsw(50_000 // s, 128, 1000)
-    bench_linear_models(100_000 // s, 100)
-    bench_trees(100_000 // s, 20_000 // s, 20)
-    bench_unsupervised(s)
-    bench_compression(50_000 // s, 1024, 256, 1000)
-    bench_svm(s)
+    for name in args.only or SECTIONS:
+        SECTIONS[name](s)
 
-    print("| Task | Baseline | kanok | Speed-up |")
-    print("|---|---|---|---|")
+    if rows:
+        print("| Task | Baseline | kanok | Speed-up |")
+        print("|---|---|---|---|")
     for task, base, ours, speed in rows:
         print(f"| {task} | {base} | {ours.removeprefix('kanok: ')} | {speed} |")
     if compression_rows:
         print("\n| Compression | Fit time | Recall@10 | 1000 cosine queries | Index size |")
         print("|---|---|---|---|---|")
         for r in compression_rows:
+            print("| " + " | ".join(r) + " |")
+    if bayes_opt_rows:
+        print("\n| Function | Method | Median regret | 75% | Worst | Time per run |")
+        print("|---|---|---|---|---|---|")
+        for r in bayes_opt_rows:
             print("| " + " | ".join(r) + " |")
 
 

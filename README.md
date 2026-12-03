@@ -6,10 +6,10 @@
 Fast retrieval and classic ML algorithms, written from scratch in Rust, with Python bindings.
 
 **Status:** Phase A (retrieval) is done: BM25 keyword search, exact top-k cosine search and an
-HNSW approximate nearest-neighbor index. Phase B (classic ML) has linear models (least squares,
-Ridge, Lasso, logistic regression), tree models (decision trees, random forests, gradient
-boosting), support vector machines, and unsupervised models (k-means, PCA, random projections).
-Bayesian optimization, UMAP and GPU versions come later.
+HNSW approximate nearest-neighbor index. Phase B (classic ML) is done too: linear models (least
+squares, Ridge, Lasso, logistic regression), tree models (decision trees, random forests, gradient
+boosting), support vector machines, Gaussian process regression and Bayesian optimization. Of the
+unsupervised models, k-means, PCA and random projections are in. UMAP and GPU versions come later.
 
 | Package | What it is |
 |---|---|
@@ -127,6 +127,38 @@ Differences from scikit-learn: kernel values are `float64` (libsvm uses `float32
 the other rows); a kernel value that overflows is an error. Not supported: `probability`,
 precomputed or callable kernels, sparse input.
 
+### Gaussian processes and Bayesian optimization
+
+```python
+from kanok import BayesianOptimizer, GaussianProcessRegressor
+from kanok.bayes_opt import minimize
+
+gp = GaussianProcessRegressor("matern52", ard=True, noise=0.1, normalize_y=True).fit(X, y)
+mean, std = gp.predict(X_test, return_std=True)
+gp.variance_, gp.length_scale_, gp.noise_, gp.log_marginal_likelihood_value_
+
+# Minimize an expensive function: each call is chosen by a Gaussian process
+res = minimize(train_and_validate, [(1e-5, 1e-1, "log-uniform"), (0.0, 0.9)], n_calls=30)
+res.x, res.fun
+
+opt = BayesianOptimizer([(1e-5, 1e-1, "log-uniform"), (0.0, 0.9)])   # or run the loop yourself
+x = opt.ask()
+opt.tell(x, train_and_validate(x))
+opt.best_x_, opt.best_y_
+```
+
+The kernel has a fixed form, scikit-learn's `ConstantKernel * (RBF | Matern) + WhiteKernel`:
+`"rbf"`, `"matern12"`, `"matern32"` or `"matern52"`, with one length scale or one per feature
+(`ard=True`). Any hyperparameter can be held with `..._bounds="fixed"`. Choosing hyperparameters
+is a nonconvex problem: kanok's optimizer (projected BFGS) and scikit-learn's (L-BFGS-B) can end
+in different local maxima from the same start, so use `n_restarts_optimizer` when it matters.
+Not supported: composed or custom kernels, several targets, `sample_y`, classification.
+
+The optimizer models the values with a Matérn 5/2 kernel and picks the point with the largest
+expected improvement (`acq_func="ei"`, maximized as its logarithm so it doesn't underflow) or the
+lowest confidence bound (`"lcb"`). Pass `noise=0` for a deterministic function. Suggestions depend
+only on the seed and the observations. Integer and categorical dimensions aren't supported.
+
 ### Clustering and dimensionality reduction
 
 ```python
@@ -189,6 +221,17 @@ use kanok_core::svm::{Kernel, Svc, Svr};
 
 let svc = Svc::new().kernel(Kernel::Rbf { gamma: 0.1 }).fit(x.view(), classes.view())?;
 let svr = Svr::new().kernel(Kernel::Linear).epsilon(0.1).fit(x.view(), y.view())?;
+
+use kanok_core::bayes_opt::{BayesOpt, Dimension};
+
+let mut opt = BayesOpt::new(vec![Dimension::log_uniform(1e-5, 1e-1)]);
+let x = opt.ask()?;
+opt.tell(&x, train_and_validate(&x))?;
+
+use kanok_core::gaussian_process::{GaussianProcessRegressor, Kernel};
+
+let gp = GaussianProcessRegressor::new(Kernel::Matern52).ard(true).fit(x.view(), y.view())?;
+let (mean, std) = gp.predict_std(x_test.view(), true)?;
 ```
 
 ## How results are checked
@@ -207,6 +250,9 @@ let svr = Svr::new().kernel(Kernel::Linear).epsilon(0.1).fit(x.view(), y.view())
 | Gradient boosting | scikit-learn (regression, binary and 3-class) | predictions, probabilities, `decision_function` and `train_score_` within 1e-8 (observed ~1e-14) |
 | SVC, SVR | the optimality conditions in float64, at `tol=1e-9` | feasible; KKT violation below 2e-9 (SVR residuals within 5e-9); relative duality gap below 1e-8 (not for sigmoid, which isn't positive semidefinite); SVC's dual objective at least as good as scikit-learn's |
 | SVC, SVR | scikit-learn (4 kernels, weights; SVC: 2 and 3 classes) | decision values and predictions within 1e-4 (1e-3 linear); libsvm's `float32` kernel limits the comparison |
+| GaussianProcessRegressor, given hyperparameters | scikit-learn (4 kernels, with/without per-feature length scales, noise, `normalize_y`) | mean within 1e-8 and variances within 1e-9 (relative to the scale of `y`); likelihood within 1e-8, its gradient within 1e-7 (relative) or 1e-6 (absolute); gradients also against central differences |
+| GaussianProcessRegressor, fitted | scikit-learn from the same start | projected gradient below 0.01; likelihood at least scikit-learn's − 1e-3 on the test data |
+| BayesianOptimizer | mpmath (60 digits); Branin, Hartmann-6 | log EI within 1e-12 from z = 10 to −1e8; median regret over 5 seeds below a threshold and well below random search's; replaying observations gives the same suggestion |
 | KMeans | scikit-learn, same starting centers (incl. weights, an empty cluster) | same labels and `n_iter_`, centers within 1e-10 (observed ~1e-15); k-means++ / random: best of 10 within 1% inertia |
 | PCA | scikit-learn's same solver (`full`, `covariance_eigh`), tall / wide / square | same signs; components within 1e-8 (observed ~1e-15), variances within 1e-8; `randomized` within 1e-6 of the exact answer on a decaying spectrum |
 | Random projections | scikit-learn | same Johnson–Lindenstrauss size; entry distributions and density; >99% of distances within (1 ± ε) |
@@ -276,6 +322,43 @@ within 5%); the speed-up is scikit-learn's time over kanok's.
 | SVC linear predict, 10,000 rows | 616 ms | 47 ms (13x) | 314 ms (2.0x) |
 | SVR rbf predict, 10,000 rows | 2,500 ms | 115 ms (22x) | 788 ms (3.2x) |
 
+**Gaussian processes** on 5 features (Matérn 5/2, one length scale per feature). Minimum of 3–7
+runs alternating between the libraries. Each library on 16 threads, then on one
+(`OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1`); the speed-up is scikit-learn's time over kanok's.
+
+| Task | scikit-learn, 16 threads | kanok, 16 threads | scikit-learn, 1 thread | kanok, 1 thread |
+|---|---|---|---|---|
+| Likelihood + gradient, 200 rows | 5.6 ms | 0.8 ms (7.2x) | 5.4 ms | 0.9 ms (6.0x) |
+| Likelihood + gradient, 1,000 rows | 156 ms | 24 ms (6.4x) | 164 ms | 31 ms (5.3x) |
+| Likelihood + gradient, 2,000 rows | 572 ms | 52 ms (11x) | 756 ms | 182 ms (4.2x) |
+| Fit, 200 rows (log likelihood −0.06) | 401 ms | 15 ms (27x) | 282 ms | 22 ms (13x) |
+| Fit, 1,000 rows (log likelihood −0.9) | 9.3 s | 0.56 s (17x) | 8.9 s | 0.75 s (12x) |
+| Fit, 2,000 rows (same log likelihood) | 28.3 s | 2.0 s (14x) | 37.0 s | 8.6 s (4.3x) |
+| Predict with std, 5,000 rows, 200 training | 22 ms | 2.1 ms (10x) | 22 ms | 12 ms (1.8x) |
+| Predict with std, 5,000 rows, 1,000 training | 108 ms | 22 ms (4.9x) | 162 ms | 124 ms (1.3x) |
+| Predict with std, 5,000 rows, 2,000 training | 251 ms | 83 ms (3.0x) | 463 ms | 444 ms (1.0x) |
+
+**Bayesian optimization**: lowest value found minus the true minimum (regret), over 20 seeds, with
+scikit-optimize 0.10.2 and bayesian-optimization 3.4.0 at their defaults unless noted, 10 initial
+points each. The time is for a whole run; the test functions themselves take microseconds.
+
+| Function | Method | Median regret | 75% | Worst | Time per run |
+|---|---|---|---|---|---|
+| Branin (2-d, 35 calls) | kanok EI | 4.5e-05 | 1.3e-04 | 2.6e-04 | 0.06 s |
+| | kanok EI, `noise=0` | 3.3e-05 | 9.6e-05 | 3.1e-04 | 0.06 s |
+| | kanok LCB | 2.7e-04 | 7.4e-04 | 4.5e-03 | 0.06 s |
+| | scikit-optimize (default `gp_hedge`) | 2.2e-03 | 1.1e-02 | 1.5e+00 | 4.8 s |
+| | scikit-optimize EI | 5.5e-04 | 1.1e-03 | 4.6e-03 | 3.2 s |
+| | bayesian-optimization | 2.6e-01 | 6.8e-01 | 1.2e+00 | 1.7 s |
+| | random search | 1.1e+00 | 1.7e+00 | 3.6e+00 | |
+| Hartmann-6 (6-d, 60 calls) | kanok EI | 8.2e-03 | 1.2e-01 | 8.9e-01 | 0.29 s |
+| | kanok EI, `noise=0` | 5.5e-04 | 1.3e-01 | 1.9e+00 | 0.27 s |
+| | kanok LCB | 6.1e-04 | 1.8e-01 | 1.7e+00 | 0.29 s |
+| | scikit-optimize (default `gp_hedge`) | 6.1e-03 | 1.2e-01 | 1.3e+00 | 21 s |
+| | scikit-optimize EI | 1.3e-01 | 1.5e-01 | 2.9e-01 | 11 s |
+| | bayesian-optimization | 4.2e-02 | 1.4e-01 | 4.5e-01 | 8.3 s |
+| | random search | 1.8e+00 | 1.9e+00 | 2.4e+00 | |
+
 **Embedding compression**: 50,000 synthetic 1024-d embeddings (200 clusters in a 96-d subspace
 plus noise, unit length) compressed to 256-d, then exact cosine top-10 for 1000 queries with
 `CosineIndex`. Recall@10 is against the same search on the uncompressed vectors.
@@ -322,6 +405,16 @@ Notes:
 - **SVM**: shrinking (on by default) pays off when fitting takes many steps: the linear SVC at
   10,000 rows took 31 s without it. With RBF at 10,000 rows it saves time on 16 threads (262 ms vs
   329 ms without) but costs time on one (596 ms vs 394 ms); pass `shrinking=False` there.
+- **Gaussian process** fits start from the same point but may stop at different local maxima: at
+  200 and 1,000 rows kanok's log likelihood is lower by 0.06 and 0.9, so those two fit rows don't
+  compare equal results. In both, an irrelevant feature's length scale went to where the likelihood
+  is flat, past scikit-learn's maximum. Over 640 other fits (15–200 rows, half noise-free, some
+  features irrelevant), kanok's log likelihood was lower by more than 1e-3 in 14 (by 0.97 at most)
+  and higher in 65. The benchmark pauses before each run: without it, OpenBLAS threads
+  still spinning after scikit-learn's run made kanok's 200-row fit take 115 ms instead of 15 ms.
+- **Bayesian optimization** gets stuck in a local minimum for some seeds on Hartmann-6: kanok's
+  worst seed is worse than scikit-optimize EI's or bayesian-optimization's, although its median is
+  better. Two functions are a small sample; noisy or higher-dimensional problems may differ.
 - **Embedding compression** shows the size–recall trade-off on data built to have low-dimensional
   structure, which favors PCA: it keeps 98% of the top-10 neighbors at a quarter of the size, with
   2.8x faster search. Random projections fit in under 50 ms but keep 54% at 256-d (65% at 512-d).
