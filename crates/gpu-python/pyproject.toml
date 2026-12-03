@@ -1,0 +1,29 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "kanok-gpu"
+description = "CUDA versions of kanok's algorithms, with kernels written in Rust."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT OR Apache-2.0"
+# tileiras compiles the kernels the first time they run.
+dependencies = ["numpy>=1.21", "nvidia-cuda-tileiras>=13.3,<14"]
+dynamic = ["version"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Environment :: GPU :: NVIDIA CUDA :: 13",
+    "Operating System :: POSIX :: Linux",
+]
+
+[project.urls]
+Repository = "https://github.com/kfuangsung/kanok"
+
+[tool.maturin]
+python-source = "python"
+module-name = "kanok_gpu._kanok_gpu"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -156,3 +156,16 @@ class _TransformerMixin:
         self._check_is_fitted()
         prefix = type(self).__name__.lower()
         return np.asarray([f"{prefix}{i}" for i in range(self._n_features_out)], dtype=object)
+
+
+def _check_device(device: str):
+    """``None`` for the CPU, the ``kanok_gpu`` module for ``"cuda"``."""
+    if device == "cpu":
+        return None
+    if device != "cuda":
+        raise ValueError(f"device must be 'cpu' or 'cuda', got {device!r}")
+    try:
+        import kanok_gpu
+    except ImportError as e:
+        raise ImportError("device='cuda' needs the GPU package: pip install kanok-gpu") from e
+    return kanok_gpu

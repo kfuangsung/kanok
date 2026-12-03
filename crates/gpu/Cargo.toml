@@ -1,5 +1,5 @@
 [workspace]
-members = ["."]
+members = [".", "../gpu-python"]
 resolver = "3"
 
 [package]
@@ -19,5 +19,10 @@ categories = ["algorithms", "science"]
 cutile = "=0.5.0"
 cuda-core = "=0.5.0"
 cuda-async = "=0.5.0"
+kanok-core = { path = "../core", version = "0.6.0" }
 ndarray = "0.17.2"
+rayon = "1.12.0"
 thiserror = "2.0.21"
+
+[profile.release]
+lto = "thin"

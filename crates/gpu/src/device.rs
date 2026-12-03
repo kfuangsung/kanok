@@ -20,3 +20,9 @@ pub(crate) fn upload(x: ArrayView2<f32>) -> Result<Tensor<f32>, GpuError> {
         .reshape(&[n, d])
         .map_err(GpuError::device)
 }
+
+pub(crate) fn upload_vec(x: Vec<f32>) -> Result<Tensor<f32>, GpuError> {
+    api::copy_host_vec_to_device(&Arc::new(x))
+        .sync()
+        .map_err(GpuError::device)
+}

@@ -93,9 +93,16 @@ jobs:
         working-directory: crates/gpu
         run: |
           source env.sh
-          cargo fmt --check
-          cargo clippy --all-targets --locked -- -D warnings
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --locked
+      - name: Build the Python package
+        run: |
+          source crates/gpu/env.sh
+          python -m pip install maturin numpy pytest
+          python -m pip wheel ./crates/gpu-python --no-deps -w dist
+          python -m pip install dist/kanok_gpu-*.whl --no-deps
+          python -c "import kanok_gpu; assert not kanok_gpu.is_available(); print(kanok_gpu.__version__)"
 
   # The single check the branch ruleset requires, so the matrix can change
   # without editing repository settings.
