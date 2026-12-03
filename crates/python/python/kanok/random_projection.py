@@ -39,6 +39,15 @@ class _BaseRandomProjection(_TransformerMixin, _BaseEstimator):
     _sparse = False
 
     def fit(self, X, y=None):
+        """Draws the matrix for data shaped like ``X``.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: ignored, present for scikit-learn pipelines.
+
+        Returns:
+            The estimator itself, with ``n_components_`` and ``components_`` set.
+        """
         X = _check_X(X)
         k = self.n_components
         if k == "auto":
@@ -92,6 +101,7 @@ class GaussianRandomProjection(_BaseRandomProjection):
 
     @property
     def components_(self) -> np.ndarray:
+        """The projection matrix, ``(n_components_, n_features)``."""
         self._check_is_fitted()
         return self._projection.dense()
 
@@ -100,9 +110,11 @@ class SparseRandomProjection(_BaseRandomProjection):
     """Projection with a sparse matrix of ``±sqrt(1/density)/sqrt(n_components)`` entries.
 
     Args:
-        n_components, eps, random_state: as for :class:`GaussianRandomProjection`.
         density: fraction of nonzero entries in ``(0, 1]``, or ``"auto"``
             (default) for ``1/sqrt(n_features)``.
+
+    ``n_components``, ``eps`` and ``random_state`` are those of
+    :class:`kanok.GaussianRandomProjection`.
     """
 
     _sparse = True
@@ -114,6 +126,15 @@ class SparseRandomProjection(_BaseRandomProjection):
         self.random_state = random_state
 
     def fit(self, X, y=None):
+        """Draws the matrix for data shaped like ``X``.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: ignored, present for scikit-learn pipelines.
+
+        Returns:
+            The estimator itself, with ``n_components_``, ``components_`` and ``density_`` set.
+        """
         if self.density != "auto" and not (isinstance(self.density, numbers.Real) and 0 < self.density <= 1):
             raise ValueError(f'density must be "auto" or in (0, 1], got {self.density!r}')
         super().fit(X, y)

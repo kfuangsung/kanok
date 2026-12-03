@@ -97,12 +97,13 @@ class RandomForestClassifier(_BaseForest):
     Args:
         n_estimators: number of trees (default 100).
         criterion: ``"gini"`` (default), ``"entropy"`` or ``"log_loss"``.
-        max_depth, min_samples_split, min_samples_leaf, min_impurity_decrease:
-            per-tree limits, as for :class:`kanok.DecisionTreeClassifier`.
         max_features: features tried per split (default ``"sqrt"``).
         bootstrap: grow each tree on a bootstrap sample (default True).
         random_state: seed; ``None`` draws one from NumPy's global RNG.
         max_samples: bootstrap sample size: ``None`` (all rows), an int, or a fraction.
+
+    The limits on each tree (``max_depth``, ``min_samples_split``, ``min_samples_leaf`` and
+    ``min_impurity_decrease``) are those of :class:`kanok.DecisionTreeClassifier`.
     """
 
     _estimator_type = "classifier"
@@ -135,6 +136,16 @@ class RandomForestClassifier(_BaseForest):
         self.max_samples = max_samples
 
     def fit(self, X, y, sample_weight=None):
+        """Grows the trees, in parallel.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: class labels, ``(n_samples,)``, of any type NumPy can sort.
+            sample_weight: weight of each sample; ``None`` for 1.
+
+        Returns:
+            The estimator itself, with ``classes_``, ``estimators_`` and ``feature_importances_`` set.
+        """
         X, y = _check_X(X, dtype=np.float32), _check_y(y)
         sample_weight = _check_sample_weight(sample_weight, X.shape[0])
         self.classes_, y_encoded = np.unique(y, return_inverse=True)
@@ -155,10 +166,12 @@ class RandomForestClassifier(_BaseForest):
         return self._forest.predict(X)
 
     def predict_log_proba(self, X) -> np.ndarray:
+        """Logarithm of ``predict_proba``."""
         with np.errstate(divide="ignore"):
             return np.log(self.predict_proba(X))
 
     def predict(self, X) -> np.ndarray:
+        """The class with the highest mean probability for each sample."""
         proba = self.predict_proba(X)  # checks the model is fitted first
         return self.classes_[np.argmax(proba, axis=1)]
 
@@ -174,7 +187,8 @@ class RandomForestRegressor(_BaseForest):
         n_estimators: number of trees (default 100).
         criterion: ``"squared_error"`` (``"friedman_mse"`` accepted as an alias).
         max_features: features tried per split (default ``1.0``: all, as in scikit-learn).
-        Other arguments: as for :class:`RandomForestClassifier`.
+
+    The other arguments are those of :class:`kanok.RandomForestClassifier`.
     """
 
     _estimator_type = "regressor"
@@ -206,6 +220,16 @@ class RandomForestRegressor(_BaseForest):
         self.max_samples = max_samples
 
     def fit(self, X, y, sample_weight=None):
+        """Grows the trees, in parallel.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: targets, ``(n_samples,)``.
+            sample_weight: weight of each sample; ``None`` for 1.
+
+        Returns:
+            The estimator itself, with ``estimators_`` and ``feature_importances_`` set.
+        """
         if self.criterion not in ("squared_error", "friedman_mse"):
             raise ValueError(f'criterion must be "squared_error", got {self.criterion!r}')
         X, y = _check_X(X, dtype=np.float32), _check_y(y).astype(np.float64)
@@ -215,6 +239,7 @@ class RandomForestRegressor(_BaseForest):
         return self
 
     def predict(self, X) -> np.ndarray:
+        """Mean prediction of the trees, shape ``(n_samples,)``."""
         X = self._X(X)
         return self._forest.predict(X)[:, 0]
 
@@ -279,9 +304,12 @@ class GradientBoostingRegressor(_BaseGradientBoosting):
         learning_rate: shrinks each tree's contribution (default 0.1).
         n_estimators: number of boosting stages (default 100).
         subsample: fraction of rows per stage; below 1 gives stochastic gradient boosting.
-        min_samples_split, min_samples_leaf, max_depth (default 3),
-        min_impurity_decrease, max_features: limits for each tree.
+        max_depth: deepest allowed node of each tree (default 3).
         random_state: seed for ``subsample`` and ``max_features``.
+
+    The other limits on each tree (``min_samples_split``, ``min_samples_leaf``,
+    ``min_impurity_decrease`` and ``max_features``) are those of
+    :class:`kanok.DecisionTreeRegressor`.
     """
 
     _estimator_type = "regressor"
@@ -312,6 +340,16 @@ class GradientBoostingRegressor(_BaseGradientBoosting):
         self.max_features = max_features
 
     def fit(self, X, y, sample_weight=None):
+        """Fits one tree per stage.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: targets, ``(n_samples,)``.
+            sample_weight: weight of each sample; ``None`` for 1.
+
+        Returns:
+            The estimator itself, with ``estimators_``, ``train_score_`` and ``feature_importances_`` set.
+        """
         if self.loss != "squared_error":
             raise ValueError(f'loss must be "squared_error", got {self.loss!r}')
         X, y = _check_X(X, dtype=np.float32), _check_y(y).astype(np.float64)
@@ -321,6 +359,7 @@ class GradientBoostingRegressor(_BaseGradientBoosting):
         return self
 
     def predict(self, X) -> np.ndarray:
+        """Predicted targets, shape ``(n_samples,)``."""
         X = self._X(X)
         return self._gb.predict(X)[:, 0]
 
@@ -337,7 +376,8 @@ class GradientBoostingClassifier(_BaseGradientBoosting):
 
     Args:
         loss: ``"log_loss"`` (the only one so far).
-        Other arguments: as for :class:`GradientBoostingRegressor`.
+
+    The other arguments are those of :class:`kanok.GradientBoostingRegressor`.
     """
 
     _estimator_type = "classifier"
@@ -369,6 +409,16 @@ class GradientBoostingClassifier(_BaseGradientBoosting):
         self.max_features = max_features
 
     def fit(self, X, y, sample_weight=None):
+        """Fits one tree per stage, or one per class and stage.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: class labels, ``(n_samples,)``, of any type NumPy can sort.
+            sample_weight: weight of each sample; ``None`` for 1.
+
+        Returns:
+            The estimator itself, with ``classes_``, ``estimators_``, ``train_score_`` and ``feature_importances_`` set.
+        """
         if self.loss != "log_loss":
             raise ValueError(f'loss must be "log_loss", got {self.loss!r}')
         X, y = _check_X(X, dtype=np.float32), _check_y(y)
@@ -394,10 +444,12 @@ class GradientBoostingClassifier(_BaseGradientBoosting):
         return self._gb.predict(X)
 
     def predict_log_proba(self, X) -> np.ndarray:
+        """Logarithm of ``predict_proba``."""
         with np.errstate(divide="ignore"):
             return np.log(self.predict_proba(X))
 
     def predict(self, X) -> np.ndarray:
+        """The most likely class of each sample."""
         proba = self.predict_proba(X)  # checks the model is fitted first
         return self.classes_[np.argmax(proba, axis=1)]
 

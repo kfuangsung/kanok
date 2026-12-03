@@ -109,6 +109,7 @@ class _BaseDecisionTree(_BaseEstimator):
 
     @property
     def tree_(self) -> TreeStructure:
+        """The fitted tree's node arrays (:class:`kanok.tree.TreeStructure`)."""
         self._check_is_fitted()
         return TreeStructure(self._tree)
 
@@ -119,10 +120,12 @@ class _BaseDecisionTree(_BaseEstimator):
         return self._tree.feature_importances()
 
     def get_depth(self) -> int:
+        """Depth of the fitted tree; a single leaf has depth 0."""
         self._check_is_fitted()
         return self._tree.depth
 
     def get_n_leaves(self) -> int:
+        """Number of leaves of the fitted tree."""
         self._check_is_fitted()
         return self._tree.n_leaves
 
@@ -170,6 +173,16 @@ class DecisionTreeClassifier(_BaseDecisionTree):
         self.min_impurity_decrease = min_impurity_decrease
 
     def fit(self, X, y, sample_weight=None):
+        """Grows the tree.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: class labels, ``(n_samples,)``, of any type NumPy can sort.
+            sample_weight: weight of each sample; ``None`` for 1.
+
+        Returns:
+            The estimator itself, with ``classes_``, ``tree_`` and ``feature_importances_`` set.
+        """
         X, y = _check_X(X, dtype=np.float32), _check_y(y)
         self.classes_, y_encoded = np.unique(y, return_inverse=True)
         self.n_classes_ = len(self.classes_)
@@ -190,10 +203,12 @@ class DecisionTreeClassifier(_BaseDecisionTree):
         return self._tree.predict(X)
 
     def predict_log_proba(self, X) -> np.ndarray:
+        """Logarithm of ``predict_proba``."""
         with np.errstate(divide="ignore"):
             return np.log(self.predict_proba(X))
 
     def predict(self, X) -> np.ndarray:
+        """The most likely class of each sample."""
         proba = self.predict_proba(X)  # checks the model is fitted first
         return self.classes_[np.argmax(proba, axis=1)]
 
@@ -208,8 +223,8 @@ class DecisionTreeRegressor(_BaseDecisionTree):
     Args:
         criterion: ``"squared_error"`` (the only one so far; ``"friedman_mse"``
             is accepted as an alias, as scikit-learn 1.9 treats it).
-        max_depth, min_samples_split, min_samples_leaf, max_features,
-        random_state, min_impurity_decrease: as for :class:`DecisionTreeClassifier`.
+
+    The other arguments are those of :class:`kanok.DecisionTreeClassifier`.
     """
 
     _estimator_type = "regressor"
@@ -234,6 +249,16 @@ class DecisionTreeRegressor(_BaseDecisionTree):
         self.min_impurity_decrease = min_impurity_decrease
 
     def fit(self, X, y, sample_weight=None):
+        """Grows the tree.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: targets, ``(n_samples,)``.
+            sample_weight: weight of each sample; ``None`` for 1.
+
+        Returns:
+            The estimator itself, with ``tree_`` and ``feature_importances_`` set.
+        """
         if self.criterion not in ("squared_error", "friedman_mse"):
             raise ValueError(f'criterion must be "squared_error", got {self.criterion!r}')
         X, y = _check_X(X, dtype=np.float32), _check_y(y).astype(np.float64)
@@ -243,6 +268,7 @@ class DecisionTreeRegressor(_BaseDecisionTree):
         return self
 
     def predict(self, X) -> np.ndarray:
+        """Predicted targets, shape ``(n_samples,)``."""
         X = self._X(X)
         return self._tree.predict(X)[:, 0]
 

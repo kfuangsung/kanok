@@ -7,6 +7,7 @@
 <p align="center">
   <a href="https://github.com/kfuangsung/kanok/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/kfuangsung/kanok/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="https://pypi.org/project/kanok/"><img alt="PyPI" src="https://img.shields.io/pypi/v/kanok?color=f59e0b&logo=pypi&logoColor=white"></a>
+  <a href="https://kfuangsung.github.io/kanok/"><img alt="Docs" src="https://img.shields.io/badge/docs-kanok-c2410c?logo=readthedocs&logoColor=white"></a>
   <a href="https://crates.io/crates/kanok-core"><img alt="crates.io" src="https://img.shields.io/crates/v/kanok-core?color=ea580c&logo=rust"></a>
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776ab?logo=python&logoColor=white">
   <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-b7410e?logo=rust">
@@ -90,6 +91,8 @@ To build from a clone instead, see [Development](#development).
 <a id="python"></a>
 
 ## 🐍 Python
+
+📖 Guides and API reference: **[kfuangsung.github.io/kanok](https://kfuangsung.github.io/kanok/)**.
 
 ```python
 import numpy as np
@@ -746,6 +749,13 @@ uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn   # umap-learn 
 maturin develop --release -m crates/python/Cargo.toml
 pytest crates/python/tests
 cargo test --workspace
+```
+
+The documentation is in `docs`, with API pages generated from the docstrings. With kanok installed:
+
+```bash
+uv pip install -r docs/requirements.txt && uv pip install --no-deps kanok-gpu
+sphinx-build -W docs docs/_build/html
 ```
 
 If maturin complains that both `VIRTUAL_ENV` and `CONDA_PREFIX` are set, run `unset CONDA_PREFIX`.

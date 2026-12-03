@@ -208,6 +208,7 @@ impl PyCosineIndex {
         }
     }
 
+    /// Vector length.
     #[getter]
     fn dim(&self) -> usize {
         self.inner.dim()
@@ -312,6 +313,7 @@ impl PyHnsw {
         }
     }
 
+    /// Vector length.
     #[getter]
     fn dim(&self) -> usize {
         self.inner.dim()

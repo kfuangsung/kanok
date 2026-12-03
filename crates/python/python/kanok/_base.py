@@ -60,9 +60,11 @@ class _BaseEstimator:
         return sorted(p.name for p in params if p.name != "self")
 
     def get_params(self, deep: bool = True) -> dict:
+        """The constructor arguments, as a dict (``deep`` is ignored, as no argument is an estimator)."""
         return {name: getattr(self, name) for name in self._param_names()}
 
     def set_params(self, **params):
+        """Changes constructor arguments and returns the estimator; call ``fit`` again afterwards."""
         valid = self._param_names()
         for name, value in params.items():
             if name not in valid:
@@ -149,6 +151,7 @@ class _TransformerMixin:
     _is_transformer = True
 
     def fit_transform(self, X, y=None, **fit_params):
+        """Fits to ``X`` and returns ``transform(X)``."""
         return self.fit(X, y, **fit_params).transform(X)
 
     def get_feature_names_out(self, input_features=None) -> np.ndarray:

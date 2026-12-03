@@ -68,6 +68,16 @@ class TSNE(_BaseEstimator):
         self.angle = angle
 
     def fit(self, X, y=None):
+        """Computes the map.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: ignored, present for scikit-learn pipelines.
+
+        Returns:
+            The estimator itself, with ``embedding_``, ``kl_divergence_``, ``n_iter_``
+            and ``learning_rate_`` set.
+        """
         X = _check_X(X)
         if isinstance(self.learning_rate, str):
             if self.learning_rate != "auto":
@@ -104,6 +114,7 @@ class TSNE(_BaseEstimator):
         return self.fit(X, y).embedding_
 
     def get_feature_names_out(self, input_features=None) -> np.ndarray:
+        """``tsne0``, ``tsne1``, ... for the columns of the map."""
         self._check_is_fitted()
         return np.asarray([f"tsne{i}" for i in range(self.embedding_.shape[1])], dtype=object)
 
@@ -167,6 +178,15 @@ class UMAP(_BaseEstimator):
         self.device = device
 
     def fit(self, X, y=None):
+        """Computes the map.
+
+        Args:
+            X: samples, ``(n_samples, n_features)``.
+            y: ignored, present for scikit-learn pipelines.
+
+        Returns:
+            The estimator itself, with ``embedding_`` and ``graph_`` set.
+        """
         gpu = _check_device(self.device)
         X = _check_X(X)
         named = isinstance(self.init, str)
@@ -216,5 +236,6 @@ class UMAP(_BaseEstimator):
         return csr_matrix(self._model.graph(), shape=(n, n))
 
     def get_feature_names_out(self, input_features=None) -> np.ndarray:
+        """``umap0``, ``umap1``, ... for the columns of the map."""
         self._check_is_fitted()
         return np.asarray([f"umap{i}" for i in range(self.embedding_.shape[1])], dtype=object)

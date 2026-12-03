@@ -122,7 +122,7 @@ class BayesianOptimizer:
 
 @dataclass
 class OptimizeResult:
-    """Outcome of :func:`minimize`."""
+    """Outcome of :func:`kanok.bayes_opt.minimize`."""
 
     x: np.ndarray
     """The evaluated point with the lowest value."""
@@ -151,7 +151,7 @@ def minimize(
 
     ``x0`` is a point, or a list of points, to evaluate first; they count toward
     ``n_calls`` and ``n_initial_points``. The other arguments are those of
-    :class:`BayesianOptimizer`.
+    :class:`kanok.BayesianOptimizer`.
     """
     n_calls = _count(n_calls, "n_calls")
     opt = BayesianOptimizer(
