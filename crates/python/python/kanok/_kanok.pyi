@@ -351,3 +351,18 @@ def gpr_fit(
     normalize_y: bool,
     random_state: int,
 ) -> GprModel: ...
+
+class BayesOpt:
+    def __init__(
+        self,
+        space: list[tuple[float, float, bool]],
+        *,
+        n_initial_points: int,
+        acq_func: str,
+        xi: float,
+        kappa: float,
+        noise: float | None,
+        random_state: int,
+    ) -> None: ...
+    def ask(self) -> list[float]: ...
+    def tell(self, x: list[float], y: float) -> None: ...

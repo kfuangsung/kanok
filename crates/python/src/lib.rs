@@ -11,6 +11,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
+mod bayes_opt;
 mod cluster;
 mod decomposition;
 mod ensemble;
@@ -312,6 +313,7 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(linear_model::ridge_fit, m)?)?;
     m.add_function(wrap_pyfunction!(linear_model::lasso_fit, m)?)?;
     m.add_function(wrap_pyfunction!(linear_model::logistic_regression_fit, m)?)?;
+    m.add_class::<bayes_opt::PyBayesOpt>()?;
     m.add_class::<cluster::PyKMeansModel>()?;
     m.add_function(wrap_pyfunction!(cluster::kmeans_fit, m)?)?;
     m.add_function(wrap_pyfunction!(decomposition::pca_fit, m)?)?;
