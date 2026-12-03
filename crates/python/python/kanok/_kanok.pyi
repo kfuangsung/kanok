@@ -275,6 +275,7 @@ def umap_fit(
     random_state: int = 0,
     reproducible: bool = True,
     transform_seed: int = 42,
+    neighbors: npt.NDArray[np.uint32] | None = None,
 ) -> UmapModel: ...
 
 # Random projections: fit function behind kanok.random_projection.

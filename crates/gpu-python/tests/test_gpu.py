@@ -104,3 +104,41 @@ def test_pca_matches_kanok(data):
         kanok.PCA(2, svd_solver="full", device="cuda").fit(x)
     with pytest.raises(ValueError):
         kanok.PCA(0.5, device="cuda").fit(x)
+
+
+def test_knn_matches_numpy(data):
+    x = data[0][:2_000].astype(float)
+    sq = np.add.outer((x**2).sum(1), (x**2).sum(1)) - 2 * x @ x.T
+    ids = kanok_gpu.knn(x, 6)
+    assert ids.dtype == np.uint32
+    np.testing.assert_array_equal(ids[:, 0], np.arange(len(x)))
+    np.testing.assert_array_equal(ids, np.argsort(sq, axis=1)[:, :6])
+    with pytest.raises(ValueError):
+        kanok_gpu.knn(x, 6, metric="manhattan")
+    with pytest.raises(ValueError):
+        kanok_gpu.knn(x, 0)
+
+
+@pytest.mark.parametrize("metric", ["euclidean", "cosine"])
+def test_umap_matches_kanok(data, metric):
+    # Up to 10,000 rows the CPU's neighbors are exact too, so the maps are the same.
+    x = data[0][:3_000].astype(float)
+    args = dict(metric=metric, n_epochs=20, random_state=0)
+    cpu, gpu = kanok.UMAP(**args).fit(x), kanok.UMAP(**args, device="cuda").fit(x)
+    np.testing.assert_array_equal(cpu.embedding_, gpu.embedding_)
+    np.testing.assert_array_equal(cpu.transform(x[:20] + 0.01), gpu.transform(x[:20] + 0.01))
+
+
+def test_umap_large_and_invalid(data):
+    x, _ = data
+    gpu = kanok.UMAP(n_epochs=5, random_state=0, device="cuda").fit(x)
+    assert gpu.embedding_.shape == (len(x), 2)
+    assert gpu.transform(x[:7] + 0.01).shape == (7, 2)
+    for bad in (np.zeros((2, 3)), np.full((10, 3), np.nan)):
+        with pytest.raises(ValueError):
+            kanok.UMAP(device="cuda").fit(bad)
+    with pytest.raises(ValueError, match="zeros"):
+        kanok.UMAP(metric="cosine", device="cuda").fit(np.vstack([np.zeros(3), np.eye(3), np.ones(3)]))
+    assert kanok.UMAP(n_neighbors=30, n_epochs=5, device="cuda").fit(x[:5]).embedding_.shape == (5, 2)
+    duplicates = np.repeat(x[:20], 30, axis=0)
+    assert np.isfinite(kanok.UMAP(n_epochs=5, device="cuda").fit(duplicates).embedding_).all()

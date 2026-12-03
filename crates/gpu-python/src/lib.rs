@@ -29,6 +29,16 @@ fn py_error(error: GpuError) -> PyErr {
     }
 }
 
+fn metric(name: &str) -> PyResult<Metric> {
+    match name {
+        "cosine" => Ok(Metric::Cosine),
+        "euclidean" => Ok(Metric::Euclidean),
+        other => Err(PyValueError::new_err(format!(
+            "metric must be \"cosine\" or \"euclidean\", got {other:?}"
+        ))),
+    }
+}
+
 /// Whether a CUDA device can be used.
 #[pyfunction]
 fn is_available(py: Python<'_>) -> bool {
@@ -41,6 +51,23 @@ fn gemm<'py>(py: Python<'py>, a: X<'py>, b: X<'py>) -> PyResult<Bound<'py, PyArr
     let (a, b) = (a.as_array(), b.as_array());
     let z = py.detach(|| kanok_gpu::gemm(a, b)).map_err(py_error)?;
     Ok(z.into_pyarray(py))
+}
+
+/// The ``k`` nearest rows of each row (itself included), closest first, as uint32 ids.
+#[pyfunction]
+#[pyo3(signature = (x, k, metric = "euclidean"))]
+fn knn<'py>(
+    py: Python<'py>,
+    x: X64<'py>,
+    k: usize,
+    metric: &str,
+) -> PyResult<Bound<'py, PyArray2<u32>>> {
+    let metric = self::metric(metric)?;
+    let x = x.as_array();
+    let ids = py
+        .detach(|| kanok_gpu::knn(x, k, metric))
+        .map_err(py_error)?;
+    Ok(ids.into_pyarray(py))
 }
 
 /// Fits k-means: ``(centers, labels, inertia, n_iter)``. The arguments are those of
@@ -165,16 +192,7 @@ impl PyFlatIndex {
     #[new]
     #[pyo3(signature = (dim, metric = "cosine"))]
     fn new(dim: usize, metric: &str) -> PyResult<Self> {
-        let metric = match metric {
-            "cosine" => Metric::Cosine,
-            "euclidean" => Metric::Euclidean,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "metric must be \"cosine\" or \"euclidean\", got {other:?}"
-                )));
-            }
-        };
-        let inner = FlatIndex::new(dim, metric).map_err(py_error)?;
+        let inner = FlatIndex::new(dim, self::metric(metric)?).map_err(py_error)?;
         Ok(Self { inner })
     }
 
@@ -239,6 +257,7 @@ fn _kanok_gpu(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(is_available, m)?)?;
     m.add_function(wrap_pyfunction!(gemm, m)?)?;
+    m.add_function(wrap_pyfunction!(knn, m)?)?;
     m.add_function(wrap_pyfunction!(kmeans_fit, m)?)?;
     m.add_function(wrap_pyfunction!(pca_fit, m)?)?;
     m.add_class::<PyFlatIndex>()

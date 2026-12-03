@@ -1,7 +1,7 @@
 //! Exact nearest-neighbor search.
 //!
 //! The GPU multiplies queries and stored rows in tiles, as a GEMM would, but returns
-//! only each query's best score in every block of [`BLOCK`] rows. Let `t` be the
+//! only each query's best score in every block of rows. Let `t` be the
 //! `k`-th largest of a query's block bests: `k` different rows score at least `t`, so
 //! the true top `k` lies in blocks whose best is at least `t`. Those blocks, usually
 //! `k` of them, are scored again on the CPU. Rounding on the GPU is covered by a
@@ -19,9 +19,6 @@ use rayon::prelude::*;
 use crate::GpuError;
 use crate::device::{upload, upload_vec};
 
-/// Rows per block: fewer means less to score again, and more numbers to copy back.
-/// Of 8 to 128, the best compromise between 98,304 and 1,000,000 rows of 384.
-const BLOCK: usize = 32;
 /// Queries and rows per tile, and how much of the vectors is read at once (as in `gemm`).
 const QUERIES: usize = 64;
 const ROWS: usize = 128;
@@ -203,10 +200,11 @@ impl FlatIndex {
         if k == 0 {
             return Ok(vec![Vec::new(); queries.nrows()]);
         }
+        let block = block_rows(self.len(), k, self.dim());
         let mut out = Vec::with_capacity(queries.nrows());
         for batch in queries.axis_chunks_iter(Axis(0), BATCH) {
             // Not enough blocks to leave any out.
-            let full = self.chunks.iter().map(|c| c.rows / BLOCK).sum::<usize>();
+            let full = self.chunks.iter().map(|c| c.rows / block).sum::<usize>();
             if full <= k {
                 let all = std::iter::once(0..self.len());
                 let all = |q: &[f32]| best_in(self.metric, self.data.view(), q, all.clone(), k);
@@ -216,25 +214,30 @@ impl FlatIndex {
             let best = self
                 .chunks
                 .iter()
-                .map(|c| self.block_best(batch, c))
+                .map(|c| self.block_best(batch, c, block))
                 .collect::<Result<Vec<_>, _>>()?;
             out.par_extend(
                 rows_of(batch)
                     .enumerate()
-                    .map(|(i, q)| self.rescore(q, &best, i, k)),
+                    .map(|(i, q)| self.rescore(q, &best, i, k, block)),
             );
         }
         Ok(out)
     }
 
     /// Best score of every block of a chunk (columns) for each query (rows).
-    fn block_best(&self, queries: ArrayView2<f32>, c: &Chunk) -> Result<Array2<f32>, GpuError> {
-        let shape = [queries.nrows(), c.rows.div_ceil(BLOCK)];
+    fn block_best(
+        &self,
+        queries: ArrayView2<f32>,
+        c: &Chunk,
+        block: usize,
+    ) -> Result<Array2<f32>, GpuError> {
+        let shape = [queries.nrows(), c.rows.div_ceil(block)];
         let q = Arc::new(upload(queries)?);
         // One number per block, also for the empty blocks that fill up the last tile.
-        let padded = [shape[0], c.rows.div_ceil(ROWS) * (ROWS / BLOCK)];
-        let out = api::zeros::<f32>(&padded).partition([QUERIES, ROWS / BLOCK]);
-        let generics = [QUERIES, ROWS, INNER, ROWS / BLOCK, BLOCK]
+        let padded = [shape[0], c.rows.div_ceil(ROWS) * (ROWS / block)];
+        let out = api::zeros::<f32>(&padded).partition([QUERIES, ROWS / block]);
+        let generics = [QUERIES, ROWS, INNER, ROWS / block, block]
             .map(|n| n.to_string())
             .to_vec();
         let (out, ..) = kernels::block_best(out, q, c.values.clone(), c.bias.clone())
@@ -253,23 +256,26 @@ impl FlatIndex {
     }
 
     /// The top `k` of query `i`, looking only into blocks that can hold it.
-    fn rescore(&self, q: &[f32], best: &[Array2<f32>], i: usize, k: usize) -> Vec<(usize, f32)> {
+    fn rescore(
+        &self,
+        q: &[f32],
+        best: &[Array2<f32>],
+        i: usize,
+        k: usize,
+        block: usize,
+    ) -> Vec<(usize, f32)> {
         let blocks = || {
             self.chunks.iter().zip(best).flat_map(move |(c, best)| {
-                best.row(i)
-                    .to_vec()
-                    .into_iter()
-                    .enumerate()
-                    .map(move |(b, v)| {
-                        let rows = b * BLOCK..((b + 1) * BLOCK).min(c.rows);
-                        (c.first + rows.start..c.first + rows.end, v)
-                    })
+                best.row(i).into_iter().enumerate().map(move |(b, v)| {
+                    let rows = b * block..((b + 1) * block).min(c.rows);
+                    (c.first + rows.start..c.first + rows.end, *v)
+                })
             })
         };
         // The end of a part-filled block reads as zeros, which may look better than its
         // rows: such a block doesn't count towards the k-th best.
         let mut scores: Vec<f32> = blocks()
-            .filter(|(rows, _)| rows.len() == BLOCK)
+            .filter(|(rows, _)| rows.len() == block)
             .map(|(_, v)| v)
             .collect();
         scores.select_nth_unstable_by(k - 1, |a, b| b.total_cmp(a));
@@ -293,6 +299,14 @@ impl FlatIndex {
         };
         terms * size + f64::from(f32::MIN_POSITIVE)
     }
+}
+
+/// Rows per block. Fewer means less to score again (about `k` blocks of vectors per
+/// query), more means less to copy back (a number per block). Within 13% of the fastest of
+/// 4 to 128 for 70,000 to 1,000,000 rows of 50 to 784 values and `k` from 10 to 100.
+fn block_rows(n: usize, k: usize, dim: usize) -> usize {
+    let balance = 4. * (n as f64 / (k * dim) as f64).sqrt();
+    1 << (balance.log2().round().clamp(4., 7.) as u32)
 }
 
 fn rows_of<'a>(x: ArrayView2<'a, f32>) -> impl IndexedParallelIterator<Item = &'a [f32]> {

@@ -236,6 +236,25 @@ impl Umap {
 
     /// Maps the rows of `x`.
     pub fn fit(&self, x: ArrayView2<f64>) -> Result<UmapModel, KanokError> {
+        self.fit_from(x, None)
+    }
+
+    /// [`Self::fit`] with the nearest neighbors found elsewhere: each row of `neighbors`
+    /// lists at least `n_neighbors - 1` rows, in any order. The row itself may be among
+    /// them and isn't used. Distances are computed here.
+    pub fn fit_with_neighbors(
+        &self,
+        x: ArrayView2<f64>,
+        neighbors: ArrayView2<u32>,
+    ) -> Result<UmapModel, KanokError> {
+        self.fit_from(x, Some(neighbors))
+    }
+
+    fn fit_from(
+        &self,
+        x: ArrayView2<f64>,
+        neighbors: Option<ArrayView2<u32>>,
+    ) -> Result<UmapModel, KanokError> {
         self.check(x)?;
         let n = x.nrows();
         let data = match self.metric {
@@ -244,12 +263,20 @@ impl Umap {
         };
         let n_neighbors = self.n_neighbors.min(n - 1).max(2);
         let mut rng = Rng::new(self.random_state);
-        let index = if n > EXACT_MAX {
-            Some(build_index(&data, n_neighbors, rng.next_u64())?)
-        } else {
-            None
+        let k = n_neighbors - 1;
+        let mut index = None;
+        let found = match neighbors {
+            Some(ids) => listed(ids, &data, k)?,
+            None if n > EXACT_MAX => {
+                let built = index.insert(build_index(&data, n_neighbors, rng.next_u64())?);
+                approximate(built, data.view(), &data, k, true)?
+            }
+            None => {
+                let nn = knn(data.view(), k);
+                nn.indices.into_iter().zip(nn.sq_dists).collect()
+            }
         };
-        let nn = self.neighbors(&data, index.as_ref(), n_neighbors - 1)?;
+        let nn = self.neighbors(&found, k);
         let (sigmas, rhos) = smooth_distances(&nn, true);
         let graph = fuzzy_union(&nn, &sigmas, &rhos);
         let (a, b) = curve(self.spread, self.min_dist);
@@ -290,24 +317,13 @@ impl Umap {
         })
     }
 
-    /// Each row itself, then its `k` nearest other rows.
-    fn neighbors(
-        &self,
-        data: &Array2<f64>,
-        index: Option<&Hnsw>,
-        k: usize,
-    ) -> Result<NeighborTable, KanokError> {
-        let found: Vec<(u32, f64)> = match index {
-            None => {
-                let nn = knn(data.view(), k);
-                nn.indices.into_iter().zip(nn.sq_dists).collect()
-            }
-            Some(index) => approximate(index, data.view(), data, k, true)?,
-        };
+    /// Each row itself, then its `k` nearest other rows (`found`, with squared distances).
+    fn neighbors(&self, found: &[(u32, f64)], k: usize) -> NeighborTable {
+        let size = found.len() / k * (k + 1);
         let mut table = NeighborTable {
             k: k + 1,
-            indices: Vec::with_capacity(data.nrows() * (k + 1)),
-            dists: Vec::with_capacity(data.nrows() * (k + 1)),
+            indices: Vec::with_capacity(size),
+            dists: Vec::with_capacity(size),
         };
         for (i, row) in found.chunks(k).enumerate() {
             table.indices.push(i as u32);
@@ -317,7 +333,7 @@ impl Umap {
                 table.dists.push(self.distance(sq));
             }
         }
-        Ok(table)
+        table
     }
 
     /// The starting map, row-major, each axis scaled to `[0, 10]`.
@@ -471,6 +487,49 @@ fn build_index(data: &Array2<f64>, n_neighbors: usize, seed: u64) -> Result<Hnsw
         .build(data.ncols())?;
     index.add_parallel(data.mapv(|v| v as f32).view())?;
     Ok(index)
+}
+
+/// The `k` nearest of the rows listed for each row, with squared distances.
+fn listed(
+    ids: ArrayView2<u32>,
+    data: &Array2<f64>,
+    k: usize,
+) -> Result<Vec<(u32, f64)>, KanokError> {
+    let n = data.nrows();
+    if ids.nrows() != n {
+        return Err(KanokError::InvalidInput(format!(
+            "neighbors has {} rows, expected {n}",
+            ids.nrows()
+        )));
+    }
+    if ids.iter().any(|&j| j as usize >= n) {
+        return Err(KanokError::InvalidInput(format!(
+            "neighbors must be row numbers below {n}"
+        )));
+    }
+    let rows: Vec<Vec<(u32, f64)>> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            let q = data.row(i);
+            let mut row: Vec<(u32, f64)> = ids
+                .row(i)
+                .iter()
+                .filter(|&&j| j as usize != i)
+                .map(|&j| (j, sq_dist(q, data.row(j as usize))))
+                .collect();
+            row.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+            row.dedup();
+            row.truncate(k);
+            row
+        })
+        .collect();
+    if let Some(i) = rows.iter().position(|r| r.len() < k) {
+        return Err(KanokError::InvalidInput(format!(
+            "row {i} needs {k} different neighbors, got {}",
+            rows[i].len()
+        )));
+    }
+    Ok(rows.into_iter().flatten().collect())
 }
 
 /// `k` neighbors per query from the index, with exact squared distances. With

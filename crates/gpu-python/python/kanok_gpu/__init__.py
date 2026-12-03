@@ -32,10 +32,11 @@ from kanok_gpu._kanok_gpu import (  # noqa: E402
     gemm,
     is_available,
     kmeans_fit,
+    knn,
     pca_fit,
 )
 
-__all__ = ["CosineIndex", "FlatIndex", "__version__", "gemm", "is_available", "kmeans_fit", "pca_fit"]
+__all__ = ["CosineIndex", "FlatIndex", "__version__", "gemm", "is_available", "kmeans_fit", "knn", "pca_fit"]
 
 
 class CosineIndex(FlatIndex):

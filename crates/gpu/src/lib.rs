@@ -12,6 +12,7 @@ mod error;
 mod gemm;
 mod index;
 mod kmeans;
+mod neighbors;
 mod pca;
 mod rows;
 
@@ -21,4 +22,5 @@ pub use gemm::gemm;
 pub use index::FlatIndex;
 pub use kanok_core::Metric;
 pub use kmeans::kmeans;
+pub use neighbors::knn;
 pub use pca::pca;
