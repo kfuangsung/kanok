@@ -27,12 +27,13 @@
 | 🎯 | **Gaussian processes** | GP regression, Bayesian optimization | ✅ |
 | 🧩 | **Unsupervised** | k-means, PCA, random projections | ✅ |
 | 🗺️ | **Maps** | t-SNE, UMAP | ✅ |
-| ⚡ | **GPU** | CUDA versions | 🚧 next |
+| ⚡ | **GPU** | CUDA versions of cosine search, k-means, PCA and UMAP's neighbor search | ✅ |
 
 | 📦 Package | What it is |
 |---|---|
 | `kanok` | Python package (PyO3 bindings) |
 | `kanok-core` | Rust library crate |
+| `kanok-gpu` | Optional CUDA versions (Python package and Rust crate) |
 
 ### 🏁 Speed at a glance
 
@@ -54,6 +55,10 @@ On 16 threads, one machine, speed-up over the library named. 🟢 faster · ⚪ 
 | 🗺️ | UMAP fit, all 70,000 rows of MNIST | umap-learn | 🔴 0.6x |
 | 🧩 | KMeans fit, k=100 | scikit-learn | ⚪ 1.2x |
 | 🧩 | PCA fit, `covariance_eigh` | scikit-learn | 🔴 0.7x |
+| ⚡ | Cosine top-10, 1,000,000 x 384, 1,024 queries, on a GPU | kanok on 16 threads | 🟢 4.2x |
+| ⚡ | KMeans fit, 200,000 x 128, k=1,000, on a GPU | kanok on 16 threads | 🟢 8.1x |
+| ⚡ | PCA fit, 100,000 x 1,024, 50 components, on a GPU | kanok on 16 threads | 🟢 8.4x |
+| ⚡ | The same three on the same GPU | cuML | 🔴 0.5x · 🔴 0.7x · 🟢 3.1x |
 
 <a id="installation"></a>
 
@@ -65,7 +70,13 @@ On 16 threads, one machine, speed-up over the library named. 🟢 faster · ⚪ 
 pip install kanok        # or: uv pip install kanok
 ```
 
-NumPy is the only dependency. On other platforms pip builds from source, which needs a Rust
+**GPU** (optional; Linux x86_64, NVIDIA Ampere or newer, a driver for CUDA 13):
+
+```bash
+pip install kanok kanok-gpu     # about 540 MB with NVIDIA's kernel compiler
+```
+
+`kanok` needs only NumPy. On other platforms pip builds from source, which needs a Rust
 toolchain (1.88+, via [rustup](https://rustup.rs)).
 
 **Rust** (1.88+):
@@ -269,6 +280,26 @@ middle.
   rows, neighbors come from kanok's HNSW instead of pynndescent.
 - Not supported: t-SNE `transform`, supervised or parametric UMAP, other metrics, sparse input.
 
+<a id="gpu"></a>
+
+### ⚡ On the GPU
+
+With `kanok-gpu` installed, pass `device="cuda"`:
+
+```python
+index = kanok.CosineIndex(embeddings, device="cuda")     # exact search, the CPU's hits
+KMeans(100, device="cuda").fit(X)                        # the CPU's labels from the same start
+PCA(50, device="cuda").fit(X)                            # randomized solver, float32
+UMAP(device="cuda").fit_transform(X)                     # exact neighbors; layout on the CPU
+```
+
+Arrays go in and come out as NumPy arrays. The first call of each kernel compiles it (0.3 to 1.2
+seconds per algorithm). Small inputs are faster on the CPU: see the
+[crossover](#benchmarks). The kernels are written in Rust with
+[cuTile](https://github.com/NVIDIA/cuda-rust);
+[how they work](https://github.com/kfuangsung/kanok/blob/main/crates/gpu/README.md) explains the
+CUDA concepts in Python terms.
+
 <a id="rust"></a>
 
 ## 🦀 Rust
@@ -358,6 +389,7 @@ let (mean, std) = gp.predict_std(x_test.view(), true)?;
 | TSNE | scikit-learn | exact and Barnes–Hut divergence and gradient at fixed maps; gradient against central differences; 300 exact steps from the same start within 1e-5 or 1e-4 (observed below 1e-7) at settings where the path isn't chaotic; digits: mean KL divergence over 3 seeds within 0.03 of scikit-learn's and trustworthiness within 0.003 |
 | UMAP | umap-learn 0.6, given the same exact neighbors | bandwidths within 1e-3 and graph weights within 1e-3 (it works in `float32`), curve `a, b` within 1e-5; trustworthiness and label accuracy on digits, mean of 3 seeds, no worse beyond 0.005 and 0.01 |
 | HNSW, Euclidean and parallel build | exact search | recall@10 ≥ 0.95; the parallel graph is the same on 1 and 7 threads |
+| kanok-gpu | kanok on the CPU (tests run on a GPU before each release; CI has none) | search: the same hits and scores as scoring every row; k-means from given centers: same labels and `n_iter_`, centers within 1e-9 of the data's scale; PCA: singular values within 1e-4 of the largest, components' cosine above 0.9999; UMAP up to 10,000 rows: the same map |
 | Random projections | scikit-learn | same Johnson–Lindenstrauss size; entry distributions and density; >99% of distances within (1 ± ε) |
 
 The umap-learn tests run on one CI job (Ubuntu, Python 3.13) and are skipped without it.
@@ -502,6 +534,90 @@ still among its 15 nearest on the map, and how often a 5-nearest-neighbor label 
 </details>
 
 <details>
+<summary><b>⚡ GPU</b></summary>
+
+kanok on 16 threads and kanok-gpu on an RTX 3060 (12 GB), with cuML 26.10 and CuPy 14.2 (cuBLAS) on the
+same GPU. Times are in ms and **include moving inputs to the GPU and results back**; kernels are already
+compiled. Minimum, median in parentheses. kanok gets float64 for k-means, PCA and UMAP, cuML float32,
+which it computes in. The last column is kanok-gpu against kanok on the CPU (NumPy for the matrix
+product). Script: `crates/gpu-python/bench/bench_gpu.py`.
+
+**Cosine top-10**, 384 dimensions, clustered data:
+
+| | CPU | kanok-gpu | cuML | GPU vs CPU |
+|---|---|---|---|---|
+| 10,000 rows: build | 3.66 (3.73) | 3.59 (3.93) | 2.18 (2.19) | ⚪ 1.0x |
+| 10,000 rows, 1 query | 0.08 (0.16) | 0.29 (0.34) | 0.42 (0.44) | 🔴 0.3x |
+| 10,000 rows, 100 queries | 2.30 (2.60) | 0.83 (1.03) | 0.89 (1.27) | 🟢 2.8x |
+| 10,000 rows, 1,024 queries | 23 (23) | 5.26 (5.41) | 3.08 (3.12) | 🟢 4.3x |
+| 98,304 rows: build | 67 (68) | 45 (46) | 15 (15) | 🟢 1.5x |
+| 98,304 rows, 1 query | 2.25 (2.34) | 2.69 (2.70) | 1.29 (1.30) | ⚪ 0.8x |
+| 98,304 rows, 100 queries | 16 (17) | 5.41 (5.44) | 3.76 (3.81) | 🟢 2.9x |
+| 98,304 rows, 1,024 queries | 148 (149) | 36 (37) | 18 (18) | 🟢 4.1x |
+| 1,000,000 rows: build | 672 (676) | 396 (413) | 142 (142) | 🟢 1.7x |
+| 1,000,000 rows, 1 query | 22 (22) | 19 (20) | 9.83 (9.85) | ⚪ 1.1x |
+| 1,000,000 rows, 100 queries | 142 (144) | 41 (44) | 27 (27) | 🟢 3.4x |
+| 1,000,000 rows, 1,024 queries | 1,295 (1,317) | 307 (309) | 164 (164) | 🟢 4.2x |
+
+**k-means**, 10 iterations; inertia is relative to the CPU's. cuML's seeding is another algorithm
+(k-means||):
+
+| | CPU | kanok-gpu | cuML | GPU vs CPU |
+|---|---|---|---|---|
+| 10,000 x 32, k=20, given centers | 2.12 (2.24) | 3.60 (3.68), inertia 1.0000 | 3.13 (3.32), inertia 1.0000 | 🔴 0.6x |
+| 10,000 x 32, k=20, k-means++ | 5.54 (6.21) | 7.18 (7.50), inertia 1.0000 | 7.31 (7.33), inertia 0.9301 | ⚪ 0.8x |
+| 100,000 x 64, k=100, given centers | 88 (93) | 33 (35), inertia 1.0000 | 25 (27), inertia 1.0000 | 🟢 2.6x |
+| 100,000 x 64, k=100, k-means++ | 384 (396) | 114 (123), inertia 1.0000 | 83 (89), inertia 1.0300 | 🟢 3.4x |
+| 1,000,000 x 64, k=100, given centers | 813 (818) | 300 (308), inertia 1.0000 | 230 (231), inertia 1.0000 | 🟢 2.7x |
+| 1,000,000 x 64, k=100, k-means++ | 4,294 (4,320) | 1,063 (1,087), inertia 1.0000 | 698 (699), inertia 1.0085 | 🟢 4.0x |
+| 200,000 x 128, k=1,000, given centers | 2,517 (2,525) | 312 (316), inertia 1.0000 | 229 (230), inertia 1.0000 | 🟢 8.1x |
+| 200,000 x 128, k=1,000, k-means++ | 11,958 (11,997) | 2,572 (2,589), inertia 1.0000 | 1,955 (1,956), inertia 1.0179 | 🟢 4.6x |
+
+**PCA**; the explained variance is relative to the CPU's. cuML 26.10 uses the covariance matrix:
+
+| | CPU | kanok-gpu | cuML | GPU vs CPU |
+|---|---|---|---|---|
+| 5,000 x 1,000, 10 components (CPU: randomized) | 44 (49) | 29 (29), variance 1.0000 | 24 (25), variance 1.0000 | 🟢 1.5x |
+| 20,000 x 4,096, 10 components (CPU: randomized) | 1,574 (1,587) | 311 (311), variance 1.0000 | 1,501 (1,504), variance 1.0000 | 🟢 5.1x |
+| 20,000 x 4,096, 50 components (CPU: randomized) | 2,040 (2,047) | 363 (367), variance 1.0000 | 1,491 (1,496), variance 1.0002 | 🟢 5.6x |
+| 100,000 x 1,024, 50 components (CPU: randomized) | 3,360 (3,366) | 399 (411), variance 1.0000 | 1,227 (1,231), variance 1.0003 | 🟢 8.4x |
+| 1,000,000 x 128, 50 components (CPU: covariance_eigh) | 201 (206) | 525 (525), variance 0.9986 | 629 (630), variance 1.0000 | 🔴 0.4x |
+
+**UMAP**; in brackets, how often the 10 nearest rows on the map give the right label. cuML also runs the
+layout on the GPU:
+
+| | CPU | kanok-gpu | cuML | GPU vs CPU |
+|---|---|---|---|---|
+| 5,000 x 50, 50 clusters | 407 (420) [1.000] | 415 (664) [1.000] | 168 (174) [1.000] | ⚪ 1.0x |
+| 20,000 x 50, 50 clusters | 839 (847) [1.000] | 668 (669) [1.000] | 316 (331) [1.000] | 🟢 1.3x |
+| MNIST, 70,000 x 784 | 8,459 (8,506) [0.969] | 6,229 (6,283) [0.968] | 2,091 (2,091) [0.970] | 🟢 1.4x |
+| 200,000 x 50, 50 clusters | 12,749 (12,962) [0.993] | 9,300 (9,310) [1.000] | 4,256 (4,267) [1.000] | 🟢 1.4x |
+
+**Matrix product**, float32:
+
+| | CPU | kanok-gpu | CuPy | GPU vs CPU |
+|---|---|---|---|---|
+| (256 x 256) · (256 x 256) | 0.07 (1.23) | 0.27 (0.44) | 0.20 (0.25) | 🔴 0.3x |
+| (1,024 x 1,024) · (1,024 x 1,024) | 3.38 (3.44) | 2.89 (2.96) | 2.21 (2.23) | ⚪ 1.2x |
+| (4,096 x 4,096) · (4,096 x 4,096) | 209 (213) | 105 (105) | 37 (38) | 🟢 2.0x |
+| (1,024 x 384) · (384 x 98,304) | 191 (199) | 206 (208) | 74 (75) | ⚪ 0.9x |
+
+Without transfers, kanok-gpu's matrix product reaches 1,850 to 2,260 GFLOP/s (allocating and clearing the
+result included), cuBLAS 7,400 to 8,000.
+
+**First call** in a new process, which compiles the kernels:
+
+| | First call | Later calls |
+|---|---|---|
+| gemm | 393 | 0.3 |
+| search | 314 | 0.4 |
+| kmeans | 1,021 | 18.9 |
+| pca | 1,185 | 7.8 |
+| umap | 385 | 56.8 |
+
+</details>
+
+<details>
 <summary><b>🔭 Bayesian optimization</b></summary>
 
 **Bayesian optimization**: lowest value found minus the true minimum (regret), over 20 seeds, with
@@ -600,6 +716,15 @@ Notes:
 - **OpenMP waiting**: with the default policy, 16 threads on this machine made openTSNE take 5 s
   and umap-learn 1.4 s on digits, against 1.2 s and 0.3 s with `OMP_WAIT_POLICY=passive`, because
   waiting threads spin.
+- **GPU**: it needs enough work to pay for the transfers. Cosine search gained with 100 queries at
+  a time but not with one, which is limited by reading the rows on either device. k-means lost at
+  10,000 x 32 and gained at 100,000 x 64; PCA's randomized solver gained from the smallest size tried,
+  5,000 x 1,000. PCA with at most 1,000 features and 10 times as many
+  rows is faster on the CPU, whose covariance solver (`svd_solver="auto"`) takes 0.2 s for 1,000,000 x
+  128. UMAP gains little because only the neighbor search runs on the GPU, and exact search grows with the
+  square of the number of rows. cuML is faster on most of these tasks, often 1.3x to 3x; kanok-gpu is faster on
+  the larger PCAs, where it computes only the components asked for, and on the smallest searches. In these runs threads that other libraries leave spinning slowed kanok on the CPU by up to
+  4x when the libraries took turns, so it's timed on its own, before and after them.
 - **Bayesian optimization** gets stuck in a local minimum for some seeds on Hartmann-6: kanok's
   worst seed is worse than scikit-optimize EI's or bayesian-optimization's, although its median is
   better. Two functions are a small sample; noisy or higher-dimensional problems may differ.
@@ -626,7 +751,9 @@ cargo test --workspace
 If maturin complains that both `VIRTUAL_ENV` and `CONDA_PREFIX` are set, run `unset CONDA_PREFIX`.
 
 Layout: `crates/core` is the pure-Rust library (`kanok-core`), `crates/python` the PyO3 bindings
-(`kanok` on PyPI).
+(`kanok` on PyPI). `crates/gpu` (`kanok-gpu`) and `crates/gpu-python` (its bindings) are a workspace of
+their own, as they need CUDA headers to build; see
+[`crates/gpu/README.md`](https://github.com/kfuangsung/kanok/blob/main/crates/gpu/README.md).
 
 <a id="license"></a>
 
