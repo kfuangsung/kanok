@@ -640,6 +640,7 @@ dependencies = [
  "approx",
  "criterion",
  "faer",
+ "libm",
  "ndarray",
  "rayon",
  "rustc-hash",
