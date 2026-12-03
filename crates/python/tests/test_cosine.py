@@ -57,3 +57,15 @@ def test_rejects_bad_shapes():
         index.add(np.ones((2, 5), dtype=np.float32))
     with pytest.raises(ValueError, match="1-D"):
         index.search(np.ones((1, 1, 4), dtype=np.float32), 1)
+
+
+def test_device():
+    x = np.eye(3, dtype=np.float32)
+    assert len(kanok.CosineIndex(x, device="cpu")) == 3
+    with pytest.raises(ValueError, match="device"):
+        kanok.CosineIndex(x, device="tpu")
+    try:
+        import kanok_gpu  # noqa: F401
+    except ImportError:
+        with pytest.raises(ImportError, match="pip install kanok-gpu"):
+            kanok.CosineIndex(x, device="cuda")

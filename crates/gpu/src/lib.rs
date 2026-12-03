@@ -10,7 +10,10 @@
 mod device;
 mod error;
 mod gemm;
+mod index;
 
 pub use device::is_available;
 pub use error::GpuError;
 pub use gemm::gemm;
+pub use index::FlatIndex;
+pub use kanok_core::Metric;

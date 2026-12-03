@@ -160,7 +160,7 @@ impl PyBm25 {
 ///
 /// Args:
 ///     embeddings: 2-D array ``(n, dim)``; cast to float32.
-#[pyclass(name = "CosineIndex", module = "kanok._kanok")]
+#[pyclass(name = "CosineIndex", module = "kanok._kanok", subclass)]
 struct PyCosineIndex {
     inner: CosineIndex,
 }
