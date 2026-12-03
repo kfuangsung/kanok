@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/core", "crates/python"]
+# The GPU crates need CUDA headers to build, so they are a workspace of their own.
+exclude = ["crates/gpu", "crates/gpu-python"]
 resolver = "3"
 
 # Shared by every crate: one version for the Rust crate and the Python package.

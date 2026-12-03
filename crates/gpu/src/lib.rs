@@ -1,0 +1,16 @@
+//! CUDA versions of [kanok]'s algorithms.
+//!
+//! Kernels are written in Rust with [cuTile] and compiled for the GPU the first
+//! time they run, by NVIDIA's `tileiras` (pip package `nvidia-cuda-tileiras`, or a
+//! CUDA 13.3+ toolkit). Set `CUTILE_TILEIRAS_PATH` if it isn't on the `PATH`.
+//!
+//! [kanok]: https://github.com/kfuangsung/kanok
+//! [cuTile]: https://github.com/NVIDIA/cuda-rust
+
+mod device;
+mod error;
+mod gemm;
+
+pub use device::is_available;
+pub use error::GpuError;
+pub use gemm::gemm;

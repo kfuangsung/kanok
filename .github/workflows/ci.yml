@@ -71,12 +71,38 @@ jobs:
       - name: Test against reference implementations
         run: python -m pytest crates/python/tests -v
 
+  # Compiles the GPU crate. The runner has no GPU, so GPU tests are skipped here
+  # (and no CUDA toolkit, so the headers and libclang come from pip).
+  gpu-build:
+    name: GPU crate (build only, Rust 1.89)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/gpu
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install CUDA headers and libclang
+        run: python -m pip install nvidia-cuda-runtime==13.5.37 nvidia-cuda-crt==13.5.37 nvidia-curand libclang==18.1.1
+      - name: Check, lint and run the tests that need no GPU
+        working-directory: crates/gpu
+        run: |
+          source env.sh
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+
   # The single check the branch ruleset requires, so the matrix can change
   # without editing repository settings.
   ci-ok:
     name: CI OK
     if: always()
-    needs: [rust, msrv, python]
+    needs: [rust, msrv, python, gpu-build]
     runs-on: ubuntu-latest
     steps:
       - name: All jobs passed
