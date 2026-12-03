@@ -67,3 +67,32 @@ def test_small_and_errors():
         kanok.HNSW(dim=0)
     with pytest.raises(ValueError):
         kanok.HNSW(dim=4, m=1)
+
+
+@pytest.mark.parametrize("metric", ["cosine", "euclidean"])
+def test_metrics_and_parallel_build(data, metric):
+    x, q = data
+    x = x * np.linspace(0.5, 3, len(x), dtype=np.float32)[:, None]
+    if metric == "euclidean":
+        dist = np.linalg.norm(x[None] - q[:, None], axis=2)
+        truth = np.argsort(dist, axis=1)[:, :10]
+    else:
+        truth, _ = kanok.CosineIndex(x).search(q, 10)
+    for parallel in (False, True):
+        hnsw = kanok.HNSW(dim=32, metric=metric)
+        hnsw.add(x, parallel=parallel)
+        found, scores = hnsw.search(q, 10, ef=200)
+        assert recall(found, truth) >= 0.95
+        if metric == "euclidean":
+            np.testing.assert_allclose(scores, np.take_along_axis(dist, found, axis=1), rtol=1e-4)
+            assert (np.diff(scores, axis=1) >= 0).all()
+
+
+def test_metric_default_and_errors(data):
+    x, q = data
+    a, b = kanok.HNSW(dim=32), kanok.HNSW(dim=32, metric="cosine")
+    a.add(x[:500])
+    b.add(x[:500])
+    np.testing.assert_array_equal(a.search(q, 5)[1], b.search(q, 5)[1])
+    with pytest.raises(ValueError):
+        kanok.HNSW(dim=4, metric="manhattan")

@@ -226,13 +226,15 @@ impl PyCosineIndex {
     }
 }
 
-/// HNSW approximate nearest-neighbor search over cosine similarity.
+/// HNSW approximate nearest-neighbor search.
 ///
 /// Args:
 ///     dim: vector length.
 ///     m: links per node (layer 0 gets ``2 * m``). Default 16.
 ///     ef_construction: candidate list size while building. Default 200.
 ///     seed: seed for layer assignment, for reproducible builds. Default 42.
+///     metric: ``"cosine"`` (default; scores are similarities, higher is better) or
+///         ``"euclidean"`` (scores are distances, lower is better).
 #[pyclass(name = "HNSW", module = "kanok._kanok")]
 struct PyHnsw {
     inner: Hnsw,
@@ -241,29 +243,49 @@ struct PyHnsw {
 #[pymethods]
 impl PyHnsw {
     #[new]
-    #[pyo3(signature = (dim, m = 16, ef_construction = 200, seed = 42))]
-    fn new(dim: usize, m: usize, ef_construction: usize, seed: u64) -> PyResult<Self> {
+    #[pyo3(signature = (dim, m = 16, ef_construction = 200, seed = 42, metric = "cosine"))]
+    fn new(
+        dim: usize,
+        m: usize,
+        ef_construction: usize,
+        seed: u64,
+        metric: &str,
+    ) -> PyResult<Self> {
         let inner = Hnsw::builder()
             .m(m)
             .ef_construction(ef_construction)
             .seed(seed)
+            .metric(manifold::metric(metric)?)
             .build(dim)
             .map_err(value_error)?;
         Ok(Self { inner })
     }
 
     /// Inserts rows; their ids continue from ``len(index)``.
+    ///
+    /// ``parallel=True`` uses all cores. The result doesn't depend on how many, but
+    /// the graph differs slightly from the one ``parallel=False`` builds.
+    #[pyo3(signature = (embeddings, parallel = false))]
     fn add(
         &mut self,
         py: Python<'_>,
         embeddings: PyArrayLike2<'_, f32, AllowTypeChange>,
+        parallel: bool,
     ) -> PyResult<()> {
         let view = embeddings.as_array();
         let inner = &mut self.inner;
-        py.detach(|| inner.add(view)).map_err(value_error)
+        py.detach(|| {
+            if parallel {
+                inner.add_parallel(view)
+            } else {
+                inner.add(view)
+            }
+        })
+        .map_err(value_error)
     }
 
-    /// Approximate ``k`` nearest neighbors: ``(indices, cosine similarities)``, best first.
+    /// Approximate ``k`` nearest neighbors: ``(indices, scores)``, best first.
+    /// Scores are cosine similarities, or distances with ``metric="euclidean"``.
     ///
     /// ``ef`` (raised to at least ``k``) trades speed for recall. A 2-D batch gives
     /// ``(n_queries, min(k, len))`` arrays; missing hits are ``-1`` / ``NaN``.
@@ -320,6 +342,8 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decomposition::pca_fit, m)?)?;
     m.add_function(wrap_pyfunction!(manifold::tsne_fit, m)?)?;
     m.add_function(wrap_pyfunction!(manifold::tsne_objective, m)?)?;
+    m.add_class::<manifold::PyUmapModel>()?;
+    m.add_function(wrap_pyfunction!(manifold::umap_fit, m)?)?;
     m.add_class::<random_projection::PyRandomProjection>()?;
     m.add_function(wrap_pyfunction!(
         random_projection::random_projection_fit,

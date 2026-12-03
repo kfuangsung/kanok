@@ -19,13 +19,13 @@
 use ndarray::{Array2, ArrayView2, Axis};
 use rayon::prelude::*;
 
-use super::Metric;
+use super::sparse::Sparse;
 use super::tree::{Tree, student_t};
-use crate::KanokError;
 use crate::decomposition::{NComponents, Pca};
 use crate::neighbors::{knn, sq_dist};
 use crate::rng::Rng;
 use crate::validate::{check_features, check_non_negative};
+use crate::{KanokError, Metric};
 
 /// Iterations of early exaggeration, scikit-learn's `_EXPLORATION_MAX_ITER`.
 const EXPLORATION_ITER: usize = 250;
@@ -526,14 +526,6 @@ pub(super) fn conditional(sq_dists: &[f64], perplexity: f64, p: &mut [f64]) {
     }
 }
 
-/// A symmetric sparse matrix in compressed rows, columns ascending.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct Sparse {
-    pub starts: Vec<usize>,
-    pub columns: Vec<u32>,
-    pub values: Vec<f64>,
-}
-
 /// Joint probabilities over each row's `k` nearest neighbors, summing to 1.
 pub(super) fn joint_sparse(
     x: ArrayView2<f64>,
@@ -573,19 +565,10 @@ pub(super) fn joint_sparse(
     });
     let total: f64 = rows.iter().flatten().map(|e| e.1).sum();
     let total = total.max(f64::EPSILON);
-    let mut out = Sparse {
-        starts: vec![0],
-        columns: Vec::new(),
-        values: Vec::new(),
-    };
-    for row in rows {
-        for (j, p) in row {
-            out.columns.push(j);
-            out.values.push(p / total);
-        }
-        out.starts.push(out.columns.len());
-    }
-    out
+    Sparse::from_rows(
+        rows.into_iter()
+            .map(|row| row.into_iter().map(|(j, p)| (j, p / total)).collect()),
+    )
 }
 
 /// Joint probabilities of all pairs, `n × n` with a zero diagonal.

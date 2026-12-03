@@ -56,6 +56,59 @@ fn dot_avx2_fma(a: &[f32], b: &[f32]) -> f32 {
     sum
 }
 
+/// Squared Euclidean distance, dispatched like [`dot`].
+#[inline]
+pub(crate) fn sq_l2(a: &[f32], b: &[f32]) -> f32 {
+    debug_assert_eq!(a.len(), b.len());
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        {
+            // SAFETY: the CPU supports the features `sq_l2_avx2_fma` is compiled for.
+            return unsafe { sq_l2_avx2_fma(a, b) };
+        }
+    }
+    sq_l2_portable(a, b)
+}
+
+#[inline]
+fn sq_l2_portable(a: &[f32], b: &[f32]) -> f32 {
+    let (ca, ra) = a.as_chunks::<16>();
+    let (cb, rb) = b.as_chunks::<16>();
+    let mut acc = [0f32; 16];
+    for (x, y) in ca.iter().zip(cb) {
+        for i in 0..16 {
+            let d = x[i] - y[i];
+            acc[i] += d * d;
+        }
+    }
+    let mut sum: f32 = acc.iter().sum();
+    for (x, y) in ra.iter().zip(rb) {
+        sum += (x - y) * (x - y);
+    }
+    sum
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn sq_l2_avx2_fma(a: &[f32], b: &[f32]) -> f32 {
+    let (ca, ra) = a.as_chunks::<32>();
+    let (cb, rb) = b.as_chunks::<32>();
+    let mut acc = [0f32; 32];
+    for (x, y) in ca.iter().zip(cb) {
+        for i in 0..32 {
+            let d = x[i] - y[i];
+            acc[i] = d.mul_add(d, acc[i]);
+        }
+    }
+    let mut sum: f32 = acc.iter().sum();
+    for (x, y) in ra.iter().zip(rb) {
+        let d = x - y;
+        sum = d.mul_add(d, sum);
+    }
+    sum
+}
+
 /// Scales `v` to unit length in place. A zero vector is left as zeros.
 #[inline]
 pub(crate) fn normalize(v: &mut [f32]) {
@@ -77,6 +130,9 @@ mod tests {
             let naive: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
             assert!((dot(&a, &b) - naive).abs() < 1e-4, "n = {n}");
             assert!((dot_portable(&a, &b) - naive).abs() < 1e-4, "n = {n}");
+            let naive: f32 = a.iter().zip(&b).map(|(x, y)| (x - y) * (x - y)).sum();
+            assert!((sq_l2(&a, &b) - naive).abs() < 1e-4, "n = {n}");
+            assert!((sq_l2_portable(&a, &b) - naive).abs() < 1e-4, "n = {n}");
         }
     }
 
