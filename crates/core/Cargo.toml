@@ -42,3 +42,7 @@ harness = false
 [[bench]]
 name = "svm"
 harness = false
+
+[[bench]]
+name = "gaussian_process"
+harness = false
