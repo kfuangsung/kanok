@@ -119,13 +119,21 @@ def test_default_start_matches_scikit_learns_quality(digits, method):
     assert trustworthiness(X, ours.embedding_) >= trustworthiness(X, theirs.embedding_) - 0.005
 
 
-def test_same_start_same_exact_path():
-    """(At max_iter=250 scikit-learn runs an empty second phase and reports no divergence.)"""
+@pytest.mark.parametrize("rate, exaggeration, tol", [(1.0, 1.0, 1e-5), (0.1, 2.0, 1e-4)])
+def test_same_start_same_path(rate, exaggeration, tol):
+    """Gentle settings, where rounding differences don't grow: 300 identical steps.
+
+    (Not max_iter=250, where scikit-learn runs an empty second phase and reports
+    no divergence.)
+    """
     X, Y = some(80, 6)
-    ours = kanok.TSNE(method="exact", init=Y, max_iter=300, perplexity=10, learning_rate=10.0).fit(X)
-    theirs = SKTSNE(method="exact", init=Y, max_iter=300, perplexity=10, learning_rate=10.0).fit(X)
+    params = dict(method="exact", max_iter=300, perplexity=10, learning_rate=rate, early_exaggeration=exaggeration)
+    ours = kanok.TSNE(init=Y, **params).fit(X)
+    theirs = SKTSNE(init=Y, **params).fit(X)
+    assert np.abs(ours.embedding_ - Y).max() > 1.0
+    np.testing.assert_allclose(ours.embedding_, theirs.embedding_, atol=tol * np.abs(Y).max())
+    assert ours.kl_divergence_ == pytest.approx(theirs.kl_divergence_, rel=tol)
     assert ours.n_iter_ == theirs.n_iter_ == 299
-    assert ours.kl_divergence_ == pytest.approx(theirs.kl_divergence_, rel=0.05)
 
 
 def test_reproducible_and_seeded(digits):
