@@ -720,14 +720,23 @@ Notes:
   and umap-learn 1.4 s on digits, against 1.2 s and 0.3 s with `OMP_WAIT_POLICY=passive`, because
   waiting threads spin.
 - **GPU**: it needs enough work to pay for the transfers. Cosine search gained with 100 queries at
-  a time but not with one, which is limited by reading the rows on either device. k-means lost at
-  10,000 x 32 and gained at 100,000 x 64; PCA's randomized solver gained from the smallest size tried,
-  5,000 x 1,000. PCA with at most 1,000 features and 10 times as many
-  rows is faster on the CPU, whose covariance solver (`svd_solver="auto"`) takes 0.2 s for 1,000,000 x
-  128. UMAP gains little because only the neighbor search runs on the GPU, and exact search grows with the
-  square of the number of rows. cuML is faster on most of these tasks, often 1.3x to 3x; kanok-gpu is faster on
-  the larger PCAs, where it computes only the components asked for, and on the smallest searches. In these runs threads that other libraries leave spinning slowed kanok on the CPU by up to
-  4x when the libraries took turns, so it's timed on its own, before and after them.
+  a time, but with one it lost below 1,000,000 rows and only matched the CPU there. The GPU's memory
+  isn't what limits it: cuML takes 9.8 ms for one query on 1,000,000 rows and kanok-gpu 19 ms. Why
+  hasn't been profiled. k-means lost at 10,000 x 32 and gained at 100,000 x 64; PCA's randomized solver
+  gained from the smallest size tried, 5,000 x 1,000. PCA with at most 1,000 features and 10 times as
+  many rows is faster on the CPU, whose covariance solver (`svd_solver="auto"`) takes 0.2 s for
+  1,000,000 x 128.
+- **UMAP on the GPU** gains little, for a different reason in each case. With 50 features, most of the
+  time goes to the layout, which stays on the CPU. On MNIST (784 features), it goes to the neighbor
+  search itself: in single runs, about 4.9 of 6.2 s. That search is exact, so it grows with the square
+  of the number of rows, while the CPU's is approximate (HNSW).
+- **cuML** is faster on most of these GPU tasks, often 1.3x to 3x. One measured difference is the matrix
+  product, where cuBLAS computes about 3.6x faster; how much of each task that explains hasn't been
+  profiled. kanok-gpu is faster on the larger PCAs, where it computes only the components asked for,
+  and on the smallest searches.
+- **Timing next to other libraries**: threads that they leave spinning slowed kanok on the CPU by up to
+  4x when the libraries took turns, so in the GPU benchmark it's timed on its own, before and after
+  them.
 - **Bayesian optimization** gets stuck in a local minimum for some seeds on Hartmann-6: kanok's
   worst seed is worse than scikit-optimize EI's or bayesian-optimization's, although its median is
   better. Two functions are a small sample; noisy or higher-dimensional problems may differ.
