@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "kanok-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "faer",
  "libm",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "kanok-gpu"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "cuda-async",
  "cuda-core",
@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "kanok-gpu-python"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "kanok-core",
  "kanok-gpu",

@@ -635,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "kanok-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "approx",
  "criterion",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "kanok-python"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "kanok-core",
  "numpy",

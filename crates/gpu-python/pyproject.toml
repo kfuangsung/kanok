@@ -10,7 +10,7 @@ requires-python = ">=3.10"
 license = "MIT OR Apache-2.0"
 # tileiras compiles the kernels the first time they run. kanok releases have the same
 # version, and device="cuda" needs the matching one.
-dependencies = ["kanok>=0.7,<0.8", "numpy>=1.21", "nvidia-cuda-tileiras>=13.3,<14"]
+dependencies = ["kanok>=0.8,<0.9", "numpy>=1.21", "nvidia-cuda-tileiras>=13.3,<14"]
 dynamic = ["version"]
 classifiers = [
     "Programming Language :: Rust",
