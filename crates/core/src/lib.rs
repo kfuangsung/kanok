@@ -18,6 +18,7 @@ mod rng;
 pub mod svm;
 pub mod tree;
 mod validate;
+pub mod xgboost;
 
 pub use error::KanokError;
 pub use metric::Metric;
