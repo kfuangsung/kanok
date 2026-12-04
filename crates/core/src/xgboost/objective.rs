@@ -123,20 +123,32 @@ impl Objective {
                 [p - y, (p * (1. - p)).max(MIN_HESSIAN)]
             }),
             Self::Softmax(k) => {
-                out.par_iter_mut().enumerate().for_each(|(c, out)| {
-                    out.par_chunks_mut(CHUNK).enumerate().for_each(|(b, out)| {
-                        for (i, o) in (b * CHUNK..).zip(out) {
-                            let row = &margin[i * k..(i + 1) * k];
-                            let top = row.iter().copied().fold(0f32, f32::max);
-                            let sum: f64 = row.iter().map(|m| f64::from((m - top).exp())).sum();
-                            let p = (row[c] - top).exp() / sum as f32;
-                            let w = weight(i);
-                            let h = (2. * p * (1. - p) * w).max(MIN_HESSIAN);
-                            let target = f32::from(u8::from(y[i] as usize == c));
-                            *o = [(p - target) * w, h];
+                // A block of rows of every class: each row's exponentials are computed once.
+                let mut classes: Vec<_> = out.iter_mut().map(|o| o.chunks_mut(CHUNK)).collect();
+                let blocks: Vec<Vec<&mut [GradPair]>> = (0..y.len().div_ceil(CHUNK))
+                    .map(|_| classes.iter_mut().filter_map(Iterator::next).collect())
+                    .collect();
+                let each = |(b, mut out): (usize, Vec<&mut [GradPair]>)| {
+                    let mut p = vec![0f32; k];
+                    for j in 0..out[0].len() {
+                        let i = b * CHUNK + j;
+                        let row = &margin[i * k..(i + 1) * k];
+                        let top = row.iter().copied().fold(0f32, f32::max);
+                        let mut sum = 0f64;
+                        for (p, m) in p.iter_mut().zip(row) {
+                            *p = (m - top).exp();
+                            sum += f64::from(*p);
                         }
-                    });
-                });
+                        let (w, label) = (weight(i), y[i] as usize);
+                        for (c, (out, p)) in out.iter_mut().zip(&p).enumerate() {
+                            let p = p / sum as f32;
+                            let h = (2. * p * (1. - p) * w).max(MIN_HESSIAN);
+                            let target = f32::from(u8::from(label == c));
+                            out[j] = [(p - target) * w, h];
+                        }
+                    }
+                };
+                blocks.into_par_iter().enumerate().for_each(each);
             }
         }
     }

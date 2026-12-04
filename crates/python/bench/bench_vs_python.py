@@ -589,8 +589,8 @@ xgboost_rows: list[tuple[str, ...]] = []
 def bench_xgboost(s: int) -> None:
     """XGBRegressor and XGBClassifier vs XGBoost's CPU ``hist``: fit (binning included) and predict.
 
-    XGBoost runs with its default threads and with one per physical core, and the better
-    counts. The pause before each run lets OpenMP threads of the last one stop spinning.
+    XGBoost runs with its default threads, with one per physical core and with one per
+    performance core (it is often fastest there on hybrid CPUs), and the best counts. The pause before each run lets OpenMP threads of the last one stop spinning.
     For one thread: RAYON_NUM_THREADS=1 KANOK_JOBS=1.
     """
     try:
@@ -601,7 +601,7 @@ def bench_xgboost(s: int) -> None:
         print("xgboost or scikit-learn not installed: skipping XGBoost", file=sys.stderr)
         return
     print(f"xgboost {xgb.__version__}", file=sys.stderr)
-    jobs = [1] if os.environ.get("KANOK_JOBS") == "1" else [os.cpu_count(), physical_cores()]
+    jobs = [1] if os.environ.get("KANOK_JOBS") == "1" else [os.cpu_count(), physical_cores(), performance_cores()]
 
     def case(kind, n, d, classes=0):
         if kind == "regression":
@@ -649,6 +649,20 @@ def bench_xgboost(s: int) -> None:
         case("regression", n // s, d)
         case("binary", n // s, d, 2)
     case("5 classes", 100_000 // s, 20, 5)
+
+
+def performance_cores() -> int:
+    """Physical performance cores of a hybrid Intel CPU on Linux, or all physical cores."""
+    try:
+        with open("/sys/devices/cpu_core/cpus", encoding="utf-8") as f:
+            parts = [p.split("-") for p in f.read().strip().split(",")]
+        cores = set()
+        for cpu in (c for p in parts for c in range(int(p[0]), int(p[-1]) + 1)):
+            with open(f"/sys/devices/system/cpu/cpu{cpu}/topology/core_id", encoding="utf-8") as f:
+                cores.add(f.read().strip())
+        return len(cores)
+    except (OSError, ValueError):
+        return physical_cores()
 
 
 def physical_cores() -> int:

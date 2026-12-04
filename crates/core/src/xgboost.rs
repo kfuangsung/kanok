@@ -304,10 +304,15 @@ fn check_x(x: ArrayView2<f32>, features: Option<usize>) -> Result<(), KanokError
             got: x.ncols(),
         });
     }
-    let bad = |v: &f32| v.is_infinite();
+    // No early exit within a row, so that the loop is vectorized.
+    let bad = |row: ArrayView1<f32>| match row.to_slice() {
+        Some(row) => row.iter().fold(false, |bad, v| bad | v.is_infinite()),
+        None => row.iter().any(|v| v.is_infinite()),
+    };
     if x.axis_iter(ndarray::Axis(0))
         .into_par_iter()
-        .any(|row| row.iter().any(bad))
+        .with_min_len(256)
+        .any(bad)
     {
         return Err(KanokError::InvalidInput(
             "X must not contain infinity".into(),

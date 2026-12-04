@@ -14,11 +14,17 @@ pub(super) type Sum = [f64; 2];
 /// trees) doesn't depend on the number of threads.
 const ROWS: usize = 1 << 14;
 
-/// The rows of a node, with their gradients in the same order.
+/// Rows of a node: all of them, or those listed. `grads` has every row's gradients.
 #[derive(Clone, Copy)]
 pub(super) struct NodeRows<'a> {
-    pub rows: &'a [u32],
+    pub rows: Option<&'a [u32]>,
     pub grads: &'a [GradPair],
+}
+
+impl<'a> NodeRows<'a> {
+    fn len(&self) -> usize {
+        self.rows.map_or(self.grads.len(), <[u32]>::len)
+    }
 }
 
 /// The total of `grads`.
@@ -40,16 +46,16 @@ pub(super) fn total(grads: &[GradPair]) -> Sum {
 /// group of the features to fill.
 pub(super) fn build(group: &Group, used: &[usize], node: NodeRows, hist: &mut [Sum]) {
     hist.fill([0.; 2]);
-    if node.rows.len() <= ROWS {
-        return add(group, used, node, hist);
+    let n = node.len();
+    if n <= ROWS {
+        return add(group, used, node, 0..n, hist);
     }
-    let parts: Vec<Vec<Sum>> = node
-        .rows
-        .par_chunks(ROWS)
-        .zip(node.grads.par_chunks(ROWS))
-        .map(|(rows, grads)| {
+    let parts: Vec<Vec<Sum>> = (0..n.div_ceil(ROWS))
+        .into_par_iter()
+        .map(|b| {
             let mut part = vec![[0.; 2]; hist.len()];
-            add(group, used, NodeRows { rows, grads }, &mut part);
+            let block = b * ROWS..((b + 1) * ROWS).min(n);
+            add(group, used, node, block, &mut part);
             part
         })
         .collect();
@@ -61,10 +67,11 @@ pub(super) fn build(group: &Group, used: &[usize], node: NodeRows, hist: &mut [S
     }
 }
 
-fn add(group: &Group, used: &[usize], node: NodeRows, hist: &mut [Sum]) {
+/// Adds the rows `block` of the node.
+fn add(group: &Group, used: &[usize], node: NodeRows, block: Range<usize>, hist: &mut [Sum]) {
     match &group.codes {
-        Codes::Narrow(codes) => add_codes(codes, group, used, node, hist),
-        Codes::Wide(codes) => add_codes(codes, group, used, node, hist),
+        Codes::Narrow(codes) => add_codes(codes, group, used, node, block, hist),
+        Codes::Wide(codes) => add_codes(codes, group, used, node, block, hist),
     }
 }
 
@@ -73,26 +80,39 @@ fn add_codes<C: Code>(
     group: &Group,
     used: &[usize],
     node: NodeRows,
+    block: Range<usize>,
     hist: &mut [Sum],
 ) {
     let width = group.offsets.len();
-    for (&row, g) in node.rows.iter().zip(node.grads) {
-        let start = row as usize * width;
-        let codes = &codes[start..start + width];
-        let g = [f64::from(g[0]), f64::from(g[1])];
-        if used.len() == width {
-            for (code, offset) in codes.iter().zip(&group.offsets) {
-                let h = &mut hist[offset + code.index()];
-                h[0] += g[0];
-                h[1] += g[1];
-            }
-        } else {
-            for &k in used {
-                let h = &mut hist[group.offsets[k] + codes[k].index()];
-                h[0] += g[0];
-                h[1] += g[1];
+    // Checked once: `add` below relies on it. `Binned::new` makes codes that are below their
+    // feature's number of slots, and `offsets` are where those begin, so `offset + code` is a slot
+    // of the group.
+    assert!(hist.len() == group.slots.len() && codes.len() == node.grads.len() * width);
+    assert!(used.iter().all(|&k| k < width));
+    let add = |row: usize, hist: &mut [Sum]| {
+        assert!(row < node.grads.len());
+        // SAFETY: `row` is in range, and so are its `width` codes and each code's slot (above).
+        unsafe {
+            let g = *node.grads.get_unchecked(row);
+            let g = [f64::from(g[0]), f64::from(g[1])];
+            let codes = codes.get_unchecked(row * width..(row + 1) * width);
+            if used.len() == width {
+                for (code, offset) in codes.iter().zip(&group.offsets) {
+                    let h = hist.get_unchecked_mut(offset + code.index());
+                    *h = [h[0] + g[0], h[1] + g[1]];
+                }
+            } else {
+                for &k in used {
+                    let slot = *group.offsets.get_unchecked(k) + codes.get_unchecked(k).index();
+                    let h = hist.get_unchecked_mut(slot);
+                    *h = [h[0] + g[0], h[1] + g[1]];
+                }
             }
         }
+    };
+    match node.rows {
+        None => block.for_each(|row| add(row, hist)),
+        Some(rows) => rows[block].iter().for_each(|&row| add(row as usize, hist)),
     }
 }
 
