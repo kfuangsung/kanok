@@ -181,6 +181,34 @@ def gb_classifier_fit(
     random_state: int = 0,
 ) -> GradientBoosting: ...
 
+# XGBoost: fit functions behind kanok.xgboost.
+class XgbModel:
+    def predict(self, x: npt.ArrayLike) -> npt.NDArray[np.float32]: ...
+    def margin(self, x: npt.ArrayLike) -> npt.NDArray[np.float32]: ...
+    def feature_importances(self) -> npt.NDArray[np.float32]: ...
+    def tree(self, t: int) -> dict[str, Any]: ...
+    @property
+    def eval_loss(self) -> npt.NDArray[np.float64]: ...
+    @property
+    def best_iteration(self) -> int | None: ...
+    @property
+    def n_trees(self) -> int: ...
+
+def xgb_regressor_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    params: dict[str, Any],
+    sample_weight: npt.ArrayLike | None = None,
+    eval: tuple[npt.ArrayLike, npt.ArrayLike] | None = None,
+) -> XgbModel: ...
+def xgb_classifier_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    params: dict[str, Any],
+    sample_weight: npt.ArrayLike | None = None,
+    eval: tuple[npt.ArrayLike, npt.ArrayLike] | None = None,
+) -> XgbModel: ...
+
 # K-means: fit function behind kanok.cluster.
 class KMeansModel:
     def __init__(
