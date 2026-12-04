@@ -380,3 +380,56 @@ fn rejects_bad_input() {
     assert!(m.predict(array![[1f32]].view()).is_err());
     assert!(m.predict(array![[1f32, f32::INFINITY]].view()).is_err());
 }
+
+/// The margin of one row, by following the nodes.
+fn walk(m: &XgbModel, row: ndarray::ArrayView1<f32>) -> Vec<f32> {
+    let mut out = m.base_margin().to_vec();
+    let columns = out.len();
+    for (t, tree) in m.trees().iter().enumerate() {
+        let mut node = &tree[0];
+        while let Some(left) = node.left {
+            let v = row[node.feature as usize];
+            let goes_left = if v.is_nan() {
+                node.default_left
+            } else {
+                v < node.threshold
+            };
+            node = &tree[left as usize + usize::from(!goes_left)];
+        }
+        out[t % columns] += node.value;
+    }
+    out
+}
+
+#[test]
+fn predictions_follow_the_nodes() {
+    for missing in [0., 0.2] {
+        let (x, y) = data(1500, 5, 1e6, missing, 10);
+        let labels = y.mapv(|v| u32::from(v > -0.3) + u32::from(v > 0.3));
+        // Deeper than the part of the trees that is laid out flat, and single leaves (gamma).
+        for (depth, gamma) in [(1, 0.), (3, 0.), (6, 0.2), (14, 0.), (6, 1e9)] {
+            let reg = XgbRegressor::new().n_estimators(7).max_depth(depth);
+            let reg = reg.gamma(gamma).min_child_weight(0.);
+            let reg = reg.fit(x.view(), y.view()).unwrap();
+            let cls = XgbClassifier::new().n_estimators(4).max_depth(depth);
+            let cls = cls.gamma(gamma).min_child_weight(0.);
+            let cls = cls.fit(x.view(), labels.view()).unwrap();
+            // Other rows than in training, and a layout that isn't row-major.
+            let (new, _) = data(700, 5, 1e6, missing.max(0.1), 11);
+            for (m, columns) in [(&reg, 1), (&cls, 3)] {
+                let p = m.margin(new.view()).unwrap();
+                for (row, p) in new.rows().into_iter().zip(p.rows()) {
+                    assert_eq!(walk(m, row), p.to_vec());
+                }
+                assert_eq!(p.ncols(), columns);
+                let mut fortran = Array2::zeros(ndarray::ShapeBuilder::f((700, 5)));
+                fortran.assign(&new);
+                assert_eq!(m.margin(fortran.view()).unwrap(), p);
+                assert_eq!(
+                    m.margin(new.slice(ndarray::s![3..4, ..])).unwrap().row(0),
+                    p.row(3)
+                );
+            }
+        }
+    }
+}

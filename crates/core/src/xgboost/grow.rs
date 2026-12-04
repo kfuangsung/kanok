@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use rayon::prelude::*;
 
-use super::bins::{Binned, Code, Codes, Group};
+use super::bins::{Binned, Code, Codes};
 use super::histogram::{self, NodeRows, Sum};
 use super::objective::GradPair;
 use super::split::{self, Split};
@@ -61,9 +61,7 @@ struct Open {
 #[derive(Default)]
 pub(super) struct Workspace {
     rows: Vec<u32>,
-    grads: Vec<GradPair>,
-    moved_rows: Vec<u32>,
-    moved_grads: Vec<GradPair>,
+    moved: Vec<u32>,
     spare: Vec<Vec<Sum>>,
 }
 
@@ -84,11 +82,9 @@ pub(super) fn grow(
 ) -> Vec<Node> {
     let n = gradients.len();
     work.rows.clear();
-    work.rows.par_extend((0..n as u32).into_par_iter());
-    work.grads.clear();
-    work.grads.extend_from_slice(gradients);
-    work.moved_rows.resize(n, 0);
-    work.moved_grads.resize(n, [0.; 2]);
+    work.rows
+        .par_extend((0..n as u32).into_par_iter().with_min_len(ROWS));
+    work.moved.resize(n, 0);
     // Positions of the used features within each group.
     let used: Vec<Vec<usize>> = data
         .groups
@@ -114,7 +110,7 @@ pub(super) fn grow(
         hist: spare(&mut work.spare, data.n_slots()),
         split: Split::NONE,
     };
-    search.root(&mut root, &work.rows, &work.grads);
+    search.root(&mut root, gradients);
     let mut level = vec![root];
 
     for depth in 1..=p.max_depth {
@@ -198,7 +194,7 @@ pub(super) fn grow(
                 ]
             })
             .collect();
-        search.children(&mut pairs, &work.rows, &work.grads);
+        search.children(&mut pairs, &work.rows, gradients);
         level = pairs.into_iter().flatten().collect();
     }
     unreachable!("the loop returns at the last depth")
@@ -227,8 +223,8 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    fn root(&self, root: &mut Open, rows: &[u32], grads: &[GradPair]) {
-        let node = NodeRows { rows, grads };
+    fn root(&self, root: &mut Open, grads: &[GradPair]) {
+        let node = NodeRows { rows: None, grads };
         let (sum, gain) = (root.sum, root.gain);
         let found: Vec<Split> = histogram::by_group(&mut root.hist, self.data)
             .into_par_iter()
@@ -258,8 +254,8 @@ impl Search<'_> {
                 (right, left)
             };
             let node = NodeRows {
-                rows: &rows[small.rows.clone()],
-                grads: &grads[small.rows.clone()],
+                rows: Some(&rows[small.rows.clone()]),
+                grads,
             };
             let of_small = (small.sum, small.gain);
             let of_large = (large.sum, large.gain);
@@ -320,8 +316,7 @@ impl Search<'_> {
 
 /// Tells which child rows go to.
 struct Side<'a> {
-    group: &'a Group,
-    position: usize,
+    codes: &'a Codes,
     left_bins: usize,
     /// Code of a missing value.
     missing: usize,
@@ -330,10 +325,8 @@ struct Side<'a> {
 
 impl<'a> Side<'a> {
     fn new(data: &'a Binned, s: &Split) -> Self {
-        let group = data.group_of(s.feature);
         Self {
-            group,
-            position: s.feature - group.features.start,
+            codes: &data.columns[s.feature],
             left_bins: s.left_bins,
             missing: data.cuts.of(s.feature).len(),
             default_left: s.default_left,
@@ -342,16 +335,15 @@ impl<'a> Side<'a> {
 
     /// Calls `f(i, goes_left)` for each of `rows`.
     fn each(&self, rows: &[u32], f: impl FnMut(usize, bool)) {
-        match &self.group.codes {
+        match self.codes {
             Codes::Narrow(codes) => self.each_code(codes, rows, f),
             Codes::Wide(codes) => self.each_code(codes, rows, f),
         }
     }
 
     fn each_code<C: Code>(&self, codes: &[C], rows: &[u32], mut f: impl FnMut(usize, bool)) {
-        let width = self.group.offsets.len();
         for (i, &row) in rows.iter().enumerate() {
-            let code = codes[row as usize * width + self.position].index();
+            let code = codes[row as usize].index();
             let by_bin = code < self.left_bins;
             let missing = code == self.missing;
             f(i, (by_bin && !missing) || (missing && self.default_left));
@@ -365,34 +357,25 @@ fn partition(data: &Binned, nodes: &[Open], work: &mut Workspace) -> Vec<usize> 
     struct Part<'a> {
         split: &'a Split,
         rows: &'a mut [u32],
-        grads: &'a mut [GradPair],
-        moved_rows: &'a mut [u32],
-        moved_grads: &'a mut [GradPair],
+        moved: &'a mut [u32],
+    }
+    fn take<'a>(from: &mut &'a mut [u32], skip: usize, n: usize) -> &'a mut [u32] {
+        let (_, tail) = std::mem::take(from).split_at_mut(skip);
+        let (head, tail) = tail.split_at_mut(n);
+        *from = tail;
+        head
     }
     // The nodes' rows are in increasing, disjoint ranges.
     let mut parts = Vec::with_capacity(nodes.len());
-    let mut rest = (
-        &mut work.rows[..],
-        &mut work.grads[..],
-        &mut work.moved_rows[..],
-        &mut work.moved_grads[..],
-    );
+    let (mut rows, mut moved) = (&mut work.rows[..], &mut work.moved[..]);
     let mut at = 0;
     for node in nodes {
-        fn take<'a, T>(from: &mut &'a mut [T], skip: usize, n: usize) -> &'a mut [T] {
-            let (_, tail) = std::mem::take(from).split_at_mut(skip);
-            let (head, tail) = tail.split_at_mut(n);
-            *from = tail;
-            head
-        }
         let (skip, n) = (node.rows.start - at, node.rows.len());
         at = node.rows.end;
         parts.push(Part {
             split: &node.split,
-            rows: take(&mut rest.0, skip, n),
-            grads: take(&mut rest.1, skip, n),
-            moved_rows: take(&mut rest.2, skip, n),
-            moved_grads: take(&mut rest.3, skip, n),
+            rows: take(&mut rows, skip, n),
+            moved: take(&mut moved, skip, n),
         });
     }
     parts
@@ -400,45 +383,28 @@ fn partition(data: &Binned, nodes: &[Open], work: &mut Workspace) -> Vec<usize> 
         .map(|part| {
             let side = Side::new(data, part.split);
             // Each block: those going left from its front, the others from its back, reversed.
-            let counts: Vec<usize> = part
+            let sizes: Vec<(usize, usize)> = part
                 .rows
                 .par_chunks(ROWS)
-                .zip(part.grads.par_chunks(ROWS))
-                .zip(part.moved_rows.par_chunks_mut(ROWS))
-                .zip(part.moved_grads.par_chunks_mut(ROWS))
-                .map(|(((rows, grads), to_rows), to_grads)| {
+                .zip(part.moved.par_chunks_mut(ROWS))
+                .map(|(rows, to)| {
                     let (mut left, n) = (0, rows.len());
                     side.each(rows, |i, goes_left| {
-                        let to = if goes_left { left } else { n - 1 - (i - left) };
-                        to_rows[to] = rows[i];
-                        to_grads[to] = grads[i];
+                        to[if goes_left { left } else { n - 1 - (i - left) }] = rows[i];
                         left += usize::from(goes_left);
                     });
-                    left
+                    (left, n - left)
                 })
                 .collect();
-            let n_left = counts.iter().sum();
-            let pieces = |counts: &[usize], n: usize| -> Vec<(usize, usize)> {
-                let blocks = n.div_ceil(ROWS);
-                (0..blocks)
-                    .map(|b| (counts[b], ROWS.min(n - b * ROWS) - counts[b]))
-                    .collect()
-            };
-            let sizes = pieces(&counts, part.rows.len());
-            gather(part.rows, part.moved_rows, &sizes, n_left);
-            gather(part.grads, part.moved_grads, &sizes, n_left);
+            let n_left = sizes.iter().map(|s| s.0).sum();
+            gather(part.rows, part.moved, &sizes, n_left);
             n_left
         })
         .collect()
 }
 
 /// Puts the blocks' left parts, then their right parts, together in `to`.
-fn gather<T: Copy + Send + Sync>(
-    to: &mut [T],
-    from: &[T],
-    sizes: &[(usize, usize)],
-    n_left: usize,
-) {
+fn gather(to: &mut [u32], from: &[u32], sizes: &[(usize, usize)], n_left: usize) {
     let (mut lefts, mut rights) = to.split_at_mut(n_left);
     let mut jobs = Vec::with_capacity(sizes.len());
     for (block, &(l, r)) in from.chunks(ROWS).zip(sizes) {

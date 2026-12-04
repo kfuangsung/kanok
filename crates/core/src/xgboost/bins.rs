@@ -16,10 +16,16 @@ pub(super) struct Cuts {
 impl Cuts {
     /// Cuts at the quantiles of the values that aren't NaN, weighted by `w`.
     pub fn new(x: ArrayView2<f32>, w: Option<ArrayView1<f64>>, max_bin: usize) -> Self {
-        let per_feature: Vec<Vec<f32>> = x
-            .axis_iter(Axis(1))
+        // Features read from the rows together: many when there are enough for every thread.
+        let batch = (x.ncols() / (4 * rayon::current_num_threads())).clamp(1, 16);
+        let per_feature: Vec<Vec<f32>> = (0..x.ncols().div_ceil(batch))
             .into_par_iter()
-            .map(|column| feature_cuts(column, w, max_bin))
+            .flat_map_iter(|c| {
+                let features = c * batch..((c + 1) * batch).min(x.ncols());
+                columns(x, w, features)
+                    .into_iter()
+                    .map(move |(values, w)| feature_cuts(values, w, max_bin))
+            })
             .collect();
         let mut cuts = Self {
             values: Vec::new(),
@@ -50,8 +56,37 @@ struct Distinct {
     upto: f64,
 }
 
-fn feature_cuts(column: ArrayView1<f32>, w: Option<ArrayView1<f64>>, max_bin: usize) -> Vec<f32> {
-    let distinct = distinct_values(column, w);
+/// The values of some features that aren't NaN, and the weights of their rows if given.
+fn columns(
+    x: ArrayView2<f32>,
+    w: Option<ArrayView1<f64>>,
+    features: Range<usize>,
+) -> Vec<(Vec<f32>, Vec<f64>)> {
+    let mut out = vec![(Vec::with_capacity(x.nrows()), Vec::new()); features.len()];
+    for (i, row) in x.rows().into_iter().enumerate() {
+        let weight = w.map(|w| w[i]);
+        if weight == Some(0.) {
+            continue;
+        }
+        for (f, (values, weights)) in features.clone().zip(&mut out) {
+            if !row[f].is_nan() {
+                values.push(row[f]);
+                weights.extend(weight);
+            }
+        }
+    }
+    out
+}
+
+fn feature_cuts(values: Vec<f32>, w: Vec<f64>, max_bin: usize) -> Vec<f32> {
+    let distinct = if w.is_empty() {
+        distinct(sorted(values).into_iter().map(|v| (v, 1.)))
+    } else {
+        let mut pairs: Vec<(f32, f64)> = values.into_iter().zip(w).collect();
+        // Equal values are merged, so their order doesn't matter (up to rounding).
+        pairs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        distinct(pairs.into_iter())
+    };
     let Some(last) = distinct.last() else {
         return vec![1e-5];
     };
@@ -64,14 +99,7 @@ fn feature_cuts(column: ArrayView1<f32>, w: Option<ArrayView1<f64>>, max_bin: us
     cuts
 }
 
-fn distinct_values(column: ArrayView1<f32>, w: Option<ArrayView1<f64>>) -> Vec<Distinct> {
-    let mut sorted: Vec<(f32, f64)> = match w {
-        None => column.iter().map(|&v| (v, 1.)).collect(),
-        Some(w) => column.iter().copied().zip(w.iter().copied()).collect(),
-    };
-    sorted.retain(|(v, w)| !v.is_nan() && *w > 0.);
-    // Equal values are merged, so their order doesn't matter (up to rounding of the weights).
-    sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+fn distinct(sorted: impl Iterator<Item = (f32, f64)>) -> Vec<Distinct> {
     let mut out: Vec<Distinct> = Vec::new();
     let mut total = 0.;
     for (value, w) in sorted {
@@ -86,6 +114,43 @@ fn distinct_values(column: ArrayView1<f32>, w: Option<ArrayView1<f64>>) -> Vec<D
         total += w;
     }
     out
+}
+
+/// Sorts numbers (no NaN) by the bytes of their bits, lowest first; small inputs by comparison.
+fn sorted(mut values: Vec<f32>) -> Vec<f32> {
+    const BITS: usize = 11;
+    const BUCKETS: usize = 1 << BITS;
+    if values.len() < 4 * BUCKETS {
+        values.sort_unstable_by(f32::total_cmp);
+        return values;
+    }
+    // Keys in the numbers' order: negative numbers flipped, positive ones above them.
+    let key = |v: f32| {
+        let bits = v.to_bits();
+        bits ^ (((bits as i32 >> 31) as u32) | 0x8000_0000)
+    };
+    let mut from: Vec<u32> = values.iter().map(|v| key(*v)).collect();
+    let mut to = vec![0u32; from.len()];
+    for pass in 0..3 {
+        let digit = |k: u32| (k >> (pass * BITS)) as usize % BUCKETS;
+        let mut next = [0usize; BUCKETS];
+        from.iter().for_each(|k| next[digit(*k)] += 1);
+        let mut start = 0;
+        for n in &mut next {
+            (*n, start) = (start, start + *n);
+        }
+        for k in &from {
+            let at = &mut next[digit(*k)];
+            to[*at] = *k;
+            *at += 1;
+        }
+        std::mem::swap(&mut from, &mut to);
+    }
+    for (v, k) in values.iter_mut().zip(&from) {
+        let flip = !((*k as i32 >> 31) as u32) | 0x8000_0000;
+        *v = f32::from_bits(k ^ flip);
+    }
+    values
 }
 
 /// The values nearest to the `i / max_bin` quantiles (`0 < i < max_bin`), each above the one
@@ -116,7 +181,7 @@ fn quantiles(distinct: &[Distinct], max_bin: usize) -> Vec<f32> {
 }
 
 /// Features whose codes are stored next to each other.
-const GROUP: usize = 16;
+const GROUP: usize = 8;
 
 /// The bins of the training rows. Features are in groups, and the codes of a group in row order,
 /// so that one pass over a row's codes fills the histograms of all of the group's features.
@@ -125,6 +190,8 @@ pub(super) struct Binned {
     /// Histogram slots of each feature: its bins, then one for missing values if it has any.
     pub slots: Vec<Range<usize>>,
     pub groups: Vec<Group>,
+    /// The codes of each feature on its own, for moving rows to the children.
+    pub columns: Vec<Codes>,
 }
 
 pub(super) struct Group {
@@ -139,6 +206,28 @@ pub(super) struct Group {
 pub(super) enum Codes {
     Narrow(Vec<u8>),
     Wide(Vec<u16>),
+}
+
+impl Codes {
+    /// One vector per feature.
+    fn columns(&self, width: usize) -> Vec<Self> {
+        match self {
+            Self::Narrow(codes) => transpose(codes, width).map(Self::Narrow).collect(),
+            Self::Wide(codes) => transpose(codes, width).map(Self::Wide).collect(),
+        }
+    }
+}
+
+fn transpose<C: Code>(codes: &[C], width: usize) -> impl Iterator<Item = Vec<C>> {
+    let n = codes.len() / width;
+    let mut columns = vec![Vec::with_capacity(n); width];
+    // Block by block, so that the reads of one block stay in the cache.
+    for block in codes.chunks(width * 1024) {
+        for (k, column) in columns.iter_mut().enumerate() {
+            column.extend(block.iter().skip(k).step_by(width));
+        }
+    }
+    columns.into_iter()
 }
 
 pub(super) trait Code: Copy + Send + Sync {
@@ -179,7 +268,7 @@ impl Binned {
             end += cuts.of(f).len() + usize::from(*missing);
             slots.push(start..end);
         }
-        let groups = (0..x.ncols())
+        let groups: Vec<Group> = (0..x.ncols())
             .step_by(GROUP)
             .map(|first| {
                 let features = first..(first + GROUP).min(x.ncols());
@@ -198,19 +287,20 @@ impl Binned {
                 }
             })
             .collect();
+        let columns = groups
+            .par_iter()
+            .flat_map_iter(|g| g.codes.columns(g.features.len()))
+            .collect();
         Self {
             cuts,
             slots,
             groups,
+            columns,
         }
     }
 
     pub fn n_slots(&self) -> usize {
         self.slots.last().map_or(0, |s| s.end)
-    }
-
-    pub fn group_of(&self, feature: usize) -> &Group {
-        &self.groups[feature / GROUP]
     }
 }
 
@@ -271,6 +361,19 @@ mod tests {
         x.iter().for_each(|&v| count[c.bin(0, v)] += 1);
         assert!(count.iter().all(|n| (98..=102).contains(n)), "{count:?}");
         assert!(c.of(0).windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn radix_sort_orders_like_comparison() {
+        let mut next = crate::linear_model::testdata::uniform(1);
+        let mut values: Vec<f32> = (0..50_000)
+            .map(|_| (next() * 10f64.powi((next() * 30.) as i32)) as f32)
+            .collect();
+        values.extend([0., -0., 1e-40, -1e-40, f32::MAX, f32::MIN]);
+        let mut expected = values.clone();
+        expected.sort_unstable_by(f32::total_cmp);
+        let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        assert_eq!(bits(sorted(values)), bits(expected));
     }
 
     #[test]
