@@ -28,6 +28,40 @@ gb.train_score_
 Features are cast to `float32`, as scikit-learn does for trees, and NaN is rejected.
 `random_state=None` draws a seed from NumPy's global random numbers.
 
+## XGBoost
+
+`XGBRegressor` and `XGBClassifier` are XGBoost's CPU `hist` algorithm, with its parameter names and
+defaults. They grow the same trees as the xgboost library wherever both cut the features into the
+same bins: always when a feature has at most `max_bin` distinct values. With more, XGBoost places
+its cuts with an approximate sketch and kanok at exact quantiles. NaN marks a missing value, and
+each split learns which side those go to.
+
+```python
+import numpy as np
+from kanok import XGBClassifier, XGBRegressor
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(2_000, 10)).astype(np.float32)
+X[rng.random(X.shape) < 0.1] = np.nan                       # missing values are allowed
+y = np.nan_to_num(X[:, 0]) * 2 + np.nan_to_num(X[:, 1]) + 0.1 * rng.normal(size=2_000)
+labels = np.where(y > 0, "up", "down")
+
+reg = XGBRegressor(max_depth=4, learning_rate=0.1, reg_lambda=1.0).fit(X, y)
+reg.predict(X)
+reg.feature_importances_                                    # mean gain per feature
+
+clf = XGBClassifier(n_estimators=500, learning_rate=0.1, early_stopping_rounds=10)
+clf.fit(X[:1_500], labels[:1_500], eval_set=[(X[1_500:], labels[1_500:])])
+clf.best_iteration_, clf.evals_result_[:3]
+clf.predict_proba(X[1_500:])
+```
+
+Training uses all cores (limit with `RAYON_NUM_THREADS`), and the model is the same on any number
+of them. Row and feature sampling (`subsample`, `colsample_bytree`) draw differently from
+XGBoost's. Not included: ranking, `dart` and `gblinear`, categorical features, sparse input,
+custom objectives, `grow_policy="lossguide"`, and XGBoost's model files.
+
 API: {class}`kanok.DecisionTreeClassifier`, {class}`kanok.DecisionTreeRegressor`,
 {class}`kanok.RandomForestClassifier`, {class}`kanok.RandomForestRegressor`,
-{class}`kanok.GradientBoostingClassifier`, {class}`kanok.GradientBoostingRegressor`.
+{class}`kanok.GradientBoostingClassifier`, {class}`kanok.GradientBoostingRegressor`,
+{class}`kanok.XGBClassifier`, {class}`kanok.XGBRegressor`.

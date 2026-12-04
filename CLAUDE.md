@@ -12,7 +12,7 @@ Setup (the tests compare against reference libraries):
 ```bash
 uv venv && source .venv/bin/activate
 unset CONDA_PREFIX      # maturin refuses to run when VIRTUAL_ENV and CONDA_PREFIX are both set
-uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn    # umap-learn for its tests
+uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn    # umap-learn, xgboost for their tests
 ```
 
 Everything CI checks for the main workspace, in order:
@@ -73,7 +73,7 @@ are exported straight from the compiled module `kanok._kanok`; its types are in 
 written by hand. `_base.py` has the estimator plumbing that makes `clone`, pipelines and `GridSearchCV`
 work without depending on scikit-learn.
 
-**The reference library defines what is correct.** Tests compare with scikit-learn, umap-learn, bm25s or
+**The reference library defines what is correct.** Tests compare with scikit-learn, xgboost, umap-learn, bm25s or
 NumPy at stated tolerances, and the README's "How results are checked" table lists them. Known
 differences are documented rather than hidden. Trees cast features to `float32`, as scikit-learn does;
 most other estimators use `float64`, and vector search `float32`.

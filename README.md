@@ -23,7 +23,7 @@
 |---|---|---|---|
 | 🔎 | **Retrieval** | BM25 keyword search, exact cosine top-k, HNSW approximate nearest neighbors | ✅ |
 | 📈 | **Linear models** | least squares, Ridge, Lasso, logistic regression | ✅ |
-| 🌳 | **Trees** | decision trees, random forests, gradient boosting | ✅ |
+| 🌳 | **Trees** | decision trees, random forests, gradient boosting, XGBoost's histogram algorithm | ✅ |
 | 🧭 | **Support vector machines** | `SVC`, `SVR` (linear, RBF, polynomial, sigmoid kernels) | ✅ |
 | 🎯 | **Gaussian processes** | GP regression, Bayesian optimization | ✅ |
 | 🧩 | **Unsupervised** | k-means, PCA, random projections | ✅ |
@@ -49,6 +49,8 @@ On 16 threads, one machine, speed-up over the library named. 🟢 faster · ⚪ 
 | 📈 | LogisticRegression fit | scikit-learn | 🟢 2.2x |
 | 🌳 | RandomForestClassifier fit | scikit-learn, `n_jobs=-1` | 🟢 2.0x |
 | 🌳 | GradientBoostingClassifier fit | scikit-learn | 🟢 5.8x |
+| 🌳 | XGBRegressor fit, 750,000 x 20 | xgboost, its best thread count | 🟢 1.8x |
+| 🌳 | XGBClassifier fit, 5 classes | xgboost, its best thread count | 🟢 1.3x |
 | 🧭 | SVC RBF fit, 20,000 rows | scikit-learn (single-threaded) | 🟢 1.8x (🔴 0.6x on 1 thread) |
 | 🎯 | GP fit, 2,000 rows | scikit-learn | 🟢 14x |
 | 🗺️ | t-SNE fit, 10,000 rows of MNIST | scikit-learn | 🟢 4.5x |
@@ -167,6 +169,22 @@ gb.decision_function(X_test); gb.train_score_
 Features are cast to `float32` (as scikit-learn does for trees); NaN is rejected for now.
 `random_state=None` draws a seed from NumPy's global RNG. Forests use all cores (limit with
 `RAYON_NUM_THREADS`).
+
+`XGBRegressor` and `XGBClassifier` are XGBoost's CPU `hist` algorithm with its parameter names and
+defaults, and grow the same trees (see [How results are checked](#how-results-are-checked)). NaN
+marks a missing value; each split learns which side those go to.
+
+```python
+from kanok import XGBClassifier
+
+xgb = XGBClassifier(n_estimators=500, max_depth=6, learning_rate=0.1, early_stopping_rounds=20)
+xgb.fit(X, labels, sample_weight=w, eval_set=[(X_val, labels_val)])
+xgb.best_iteration_, xgb.evals_result_, xgb.feature_importances_   # importances by gain
+xgb.predict_proba(X_test)
+```
+
+Not included: ranking, `dart` and `gblinear`, categorical features, sparse input, custom
+objectives, `grow_policy="lossguide"`, and reading or writing XGBoost's model files.
 
 <a id="support-vector-machines"></a>
 
@@ -336,6 +354,13 @@ let forest = RandomForestClassifier::new()
     .fit(x32.view(), classes.view())?;                   // labels 0..K as u32
 let proba = forest.predict(x32_test.view())?;            // (n, K)
 
+use kanok_core::xgboost::{XgbClassifier, XgbRegressor};
+
+let xgb = XgbRegressor::new().max_depth(6).learning_rate(0.1).fit(x32.view(), y.view())?;
+let y_hat = xgb.predict(x32_test.view())?;               // (n, 1); NaN in x32 = missing
+let clf = XgbClassifier::new().early_stopping_rounds(Some(20))
+    .fit_with(x32.view(), classes.view(), None, Some((x32_val.view(), classes_val.view())))?;
+
 use kanok_core::cluster::KMeans;
 use kanok_core::decomposition::{NComponents, Pca};
 
@@ -382,6 +407,7 @@ let (mean, std) = gp.predict_std(x_test.view(), true)?;
 | Decision trees | scikit-learn, every criterion, with/without `sample_weight` | node by node: same features, thresholds, children, sample counts; values and importances within 1e-12 |
 | Random forests | scikit-learn | without bootstrap or feature sampling: equal to 1e-12; otherwise held-out score within 0.02 (mean of 3 seeds), importances within 0.02 |
 | Gradient boosting | scikit-learn (regression, binary and 3-class) | predictions, probabilities, `decision_function` and `train_score_` within 1e-8 (observed ~1e-14) |
+| XGBRegressor, XGBClassifier | xgboost 3.4, `tree_method="hist"` (regression, binary and 3-class; with NaN, weights, each regularizer, `max_bin`) | features with at most `max_bin` distinct values: node by node, the same features and thresholds, the same default directions where rows are missing, gains and covers within 1e-4 (relative), leaf values within 1e-3 (relative); predictions within 1e-4 (relative) and probabilities within 1e-5; early stopping at the same round. Other data: held-out score, mean of 3 seeds, no worse beyond 0.01 (also with row and feature sampling). The same model on 1 and 7 threads |
 | SVC, SVR | the optimality conditions in float64, at `tol=1e-9` | feasible; KKT violation below 2e-9 (SVR residuals within 5e-9); relative duality gap below 1e-8 (not for sigmoid, which isn't positive semidefinite); SVC's dual objective at least as good as scikit-learn's |
 | SVC, SVR | scikit-learn (4 kernels, weights; SVC: 2 and 3 classes) | decision values and predictions within 1e-4 (1e-3 linear); libsvm's `float32` kernel limits the comparison |
 | GaussianProcessRegressor, given hyperparameters | scikit-learn (4 kernels, with/without per-feature length scales, noise, `normalize_y`) | mean within 1e-8 and variances within 1e-9 (relative to the scale of `y`); likelihood within 1e-8, its gradient within 1e-7 (relative) or 1e-6 (absolute); gradients also against central differences |
@@ -395,7 +421,7 @@ let (mean, std) = gp.predict_std(x_test.view(), true)?;
 | kanok-gpu | kanok on the CPU (tests run on a GPU before each release; CI has none) | search: the same hits and scores as scoring every row; k-means from given centers: same labels and `n_iter_`, centers within 1e-9 of the data's scale; PCA: singular values within 1e-4 of the largest, components' cosine above 0.9999; UMAP up to 10,000 rows: the same map |
 | Random projections | scikit-learn | same Johnson–Lindenstrauss size; entry distributions and density; >99% of distances within (1 ± ε) |
 
-The umap-learn tests run on one CI job (Ubuntu, Python 3.13) and are skipped without it.
+The umap-learn and xgboost tests run on one CI job (Ubuntu, Python 3.13) and are skipped without them.
 
 `rank_bm25.BM25Okapi` uses a different IDF (with an epsilon floor), so it appears only in the
 speed benchmark.
@@ -404,6 +430,12 @@ Tree tests have one known source of difference: when two splits of a node are ex
 scikit-learn keeps the first in a random feature order and kanok the lowest feature index. Ties
 are common in small nodes, so the tests compare the trees node by node and require any differing
 split to be a genuine tie; the exact tests use settings without ties.
+
+XGBoost's trees match kanok's only where both cut features into the same bins. With more than
+`max_bin` distinct values, XGBoost places the cuts with an approximate sketch and kanok at exact
+quantiles, so the trees differ and the held-out scores are compared. Row and feature sampling
+draw differently. When a node has no missing values, XGBoost's default direction there is decided
+by rounding, so it is compared only where rows are missing.
 
 <a id="benchmarks"></a>
 
@@ -451,6 +483,40 @@ Reproduce with `python crates/python/bench/bench_vs_python.py`; Rust-only number
 | PCA randomized fit, 100,000 x 200, 20 components (max component error 7e-03 vs 4e-03) | scikit-learn: 891 ms | 418 ms | 🟢 2.1x |
 | GaussianRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 30.8 ms | 24.7 ms | ⚪ 1.2x |
 | SparseRandomProjection fit + transform, 10,000 x 1024 -> 256 | scikit-learn: 157.4 ms | 12.7 ms | 🟢 12.4x |
+
+</details>
+
+<details>
+<summary><b>🌲 XGBoost</b></summary>
+
+**XGBRegressor and XGBClassifier** against xgboost 3.4.1 (`tree_method="hist"`), both at their
+defaults (100 rounds, depth 6, 256 bins). Data: `make_friedman1` with noise 1 and
+`make_classification`, 25% held out; the size given is the training set's. Fit includes binning.
+Minimum of 3 runs alternating between the libraries after a warm-up, with a 0.5 s pause before
+each. "All threads" is kanok on 16 threads against xgboost's best of 16, 10 (physical cores) and 6
+(performance cores); "1 thread" sets `RAYON_NUM_THREADS=1` and `n_jobs=1`. The speed-up is xgboost's
+time over kanok's. In brackets: R² for regression, accuracy for classification (kanok vs xgboost).
+
+| Task | xgboost, all threads | kanok, all threads | xgboost, 1 thread | kanok, 1 thread |
+|---|---|---|---|---|
+| Regression fit, 15,000 x 20 (0.9363 vs 0.9361) | 100 ms | 🟢 73 ms (1.4x) | 336 ms | 🟢 148 ms (2.3x) |
+| Regression predict, 15,000 x 20 | 2.3 ms | 🟢 1.3 ms (1.7x) | 12.2 ms | 🟢 7.4 ms (1.6x) |
+| Binary fit, 15,000 x 20 (0.9374 vs 0.9346) | 89 ms | 🟢 71 ms (1.3x) | 273 ms | 🟢 135 ms (2.0x) |
+| Binary predict, 15,000 x 20 | 2.5 ms | 🟢 1.6 ms (1.6x) | 12.1 ms | 🟢 7.2 ms (1.7x) |
+| Regression fit, 75,000 x 50 (0.9475 vs 0.9470) | 469 ms | 🟢 205 ms (2.3x) | 1,725 ms | 🟢 834 ms (2.1x) |
+| Regression predict, 75,000 x 50 | 9.0 ms | 🟢 5.8 ms (1.6x) | 61 ms | 🟢 38 ms (1.6x) |
+| Binary fit, 75,000 x 50 (0.9478 vs 0.9463) | 484 ms | 🟢 211 ms (2.3x) | 1,691 ms | 🟢 855 ms (2.0x) |
+| Binary predict, 75,000 x 50 | 9.9 ms | 🟢 6.8 ms (1.4x) | 63 ms | 🟢 39 ms (1.6x) |
+| Regression fit, 750,000 x 20 (0.9539 vs 0.9535) | 1,247 ms | 🟢 678 ms (1.8x) | 5,251 ms | 🟢 3,843 ms (1.4x) |
+| Regression predict, 750,000 x 20 | 80 ms | 🟢 49 ms (1.6x) | 588 ms | 🟢 361 ms (1.6x) |
+| Binary fit, 750,000 x 20 (0.9475 vs 0.9478) | 1,367 ms | 🟢 690 ms (2.0x) | 5,561 ms | 🟢 3,669 ms (1.5x) |
+| Binary predict, 750,000 x 20 | 82 ms | 🟢 57 ms (1.5x) | 577 ms | 🟢 364 ms (1.6x) |
+| Regression fit, 75,000 x 500 (0.9449 vs 0.9454) | 4,545 ms | 🟢 1,491 ms (3.0x) | 18.1 s | 🟢 9.1 s (2.0x) |
+| Regression predict, 75,000 x 500 | 17.6 ms | 🟢 9.9 ms (1.8x) | 109 ms | 🟢 56 ms (2.0x) |
+| Binary fit, 75,000 x 500 (0.9345 vs 0.9364) | 4,557 ms | 🟢 1,471 ms (3.1x) | 17.9 s | 🟢 9.0 s (2.0x) |
+| Binary predict, 75,000 x 500 | 23.7 ms | 🟢 10.6 ms (2.2x) | 116 ms | 🟢 56 ms (2.1x) |
+| 5 classes fit, 75,000 x 20 (0.8377 vs 0.8355) | 873 ms | 🟢 677 ms (1.3x) | 2,917 ms | 🟢 1,825 ms (1.6x) |
+| 5 classes predict, 75,000 x 20 | 53 ms | 🟢 27 ms (2.0x) | 293 ms | 🟢 176 ms (1.7x) |
 
 </details>
 
@@ -685,8 +751,17 @@ Notes:
   (2.1x scikit-learn's speed) and 1.2 s with the parallel split search. Forest
   scores differ slightly because the random draws differ.
 - **HistGradientBoosting** bins features into 255 buckets and is a different, faster algorithm
-  (LightGBM-style); it is listed for perspective, not as a like-for-like comparison. kanok
-  implements the classic exact-split algorithm (`GradientBoostingClassifier`).
+  (LightGBM-style); it is listed for perspective, not as a like-for-like comparison.
+  `GradientBoostingClassifier` is the classic exact-split algorithm; kanok's histogram booster is
+  `XGBClassifier`.
+- **XGBoost** grows the same trees in both libraries, so the difference is in how the work is done.
+  kanok evaluates 64 candidate splits at a time in vectorized code, moves rows to the children by
+  row number over a per-feature copy of the bins, and predicts 16 rows at a time, testing the top
+  five levels of a tree with AVX2 masks (QuickScorer) instead of following branches. On this hybrid
+  CPU, xgboost fitted fastest with 6 threads (one per performance core) on all but the smallest
+  data, and varied most with 16: its median fit was up to 7x its best there. The closest rows are the
+  smallest data and 5 classes on all threads (1.3x to 1.4x). Held-out scores differ by up to 0.003
+  because XGBoost's bins come from an approximate sketch.
 - **KMeans** times include k-means++ seeding; the inertia ratio is kanok's over scikit-learn's
   (below 1 means kanok found a slightly better local minimum from its different random start).
   With k=100, seeding plus one iteration is about a quarter of kanok's time; the rest is Lloyd
@@ -754,7 +829,7 @@ Notes:
 
 ```bash
 uv venv && source .venv/bin/activate
-uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn   # umap-learn for its tests
+uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn   # umap-learn, xgboost for their tests
 maturin develop --release -m crates/python/Cargo.toml
 pytest crates/python/tests
 cargo test --workspace

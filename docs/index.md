@@ -22,7 +22,7 @@ The estimators have scikit-learn's parameters and fitted attributes, and work wi
 |---|---|---|
 | 🔎 | [Retrieval](guide/retrieval.md) | `BM25`, `CosineIndex`, `HNSW` |
 | 📈 | [Linear models](guide/linear.md) | `LinearRegression`, `Ridge`, `Lasso`, `LogisticRegression` |
-| 🌳 | [Trees and ensembles](guide/trees.md) | decision trees, random forests, gradient boosting |
+| 🌳 | [Trees and ensembles](guide/trees.md) | decision trees, random forests, gradient boosting, XGBoost |
 | 🧭 | [Support vector machines](guide/svm.md) | `SVC`, `SVR` |
 | 🎯 | [Gaussian processes](guide/gaussian_processes.md) | `GaussianProcessRegressor`, `BayesianOptimizer` |
 | 🧩 | [Clustering and dimensionality reduction](guide/unsupervised.md) | `KMeans`, `PCA`, random projections |
