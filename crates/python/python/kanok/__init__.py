@@ -17,6 +17,7 @@ from kanok.random_projection import GaussianRandomProjection, SparseRandomProjec
 from kanok.retrieval import CosineIndex
 from kanok.svm import SVC, SVR
 from kanok.tree import DecisionTreeClassifier, DecisionTreeRegressor
+from kanok.xgboost import XGBClassifier, XGBRegressor
 
 __all__ = [
     "BM25",
@@ -42,5 +43,7 @@ __all__ = [
     "SparseRandomProjection",
     "TSNE",
     "UMAP",
+    "XGBClassifier",
+    "XGBRegressor",
     "__version__",
 ]

@@ -37,6 +37,8 @@ Generated from the docstrings.
    kanok.RandomForestRegressor
    kanok.GradientBoostingClassifier
    kanok.GradientBoostingRegressor
+   kanok.XGBClassifier
+   kanok.XGBRegressor
    kanok.tree.TreeStructure
 ```
 

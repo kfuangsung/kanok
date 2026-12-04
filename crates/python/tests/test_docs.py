@@ -24,6 +24,7 @@ MODULES = [
     "kanok.retrieval",
     "kanok.svm",
     "kanok.tree",
+    "kanok.xgboost",
 ]
 CLASSES = [n for n in kanok.__all__ if inspect.isclass(getattr(kanok, n))]
 

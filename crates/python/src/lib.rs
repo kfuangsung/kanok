@@ -21,6 +21,7 @@ mod manifold;
 mod random_projection;
 mod svm;
 mod tree;
+mod xgboost;
 
 fn value_error(err: KanokError) -> PyErr {
     PyValueError::new_err(err.to_string())
@@ -366,5 +367,8 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ensemble::PyGradientBoosting>()?;
     m.add_function(wrap_pyfunction!(ensemble::gb_regressor_fit, m)?)?;
     m.add_function(wrap_pyfunction!(ensemble::gb_classifier_fit, m)?)?;
+    m.add_class::<xgboost::PyXgbModel>()?;
+    m.add_function(wrap_pyfunction!(xgboost::xgb_regressor_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(xgboost::xgb_classifier_fit, m)?)?;
     Ok(())
 }
