@@ -583,6 +583,86 @@ def bench_neighbors(x: np.ndarray, jobs: int) -> None:
         print(*neighbor_rows[-1], file=sys.stderr, flush=True)
 
 
+xgboost_rows: list[tuple[str, ...]] = []
+
+
+def bench_xgboost(s: int) -> None:
+    """XGBRegressor and XGBClassifier vs XGBoost's CPU ``hist``: fit (binning included) and predict.
+
+    XGBoost runs with its default threads and with one per physical core, and the better
+    counts. The pause before each run lets OpenMP threads of the last one stop spinning.
+    For one thread: RAYON_NUM_THREADS=1 KANOK_JOBS=1.
+    """
+    try:
+        import xgboost as xgb
+        from sklearn.datasets import make_classification, make_friedman1
+        from sklearn.model_selection import train_test_split
+    except ImportError:
+        print("xgboost or scikit-learn not installed: skipping XGBoost", file=sys.stderr)
+        return
+    print(f"xgboost {xgb.__version__}", file=sys.stderr)
+    jobs = [1] if os.environ.get("KANOK_JOBS") == "1" else [os.cpu_count(), physical_cores()]
+
+    def case(kind, n, d, classes=0):
+        if kind == "regression":
+            X, y = make_friedman1(n, d, noise=1.0, random_state=0)
+            ref, ours = xgb.XGBRegressor, getattr(kanok, "XGBRegressor", None)
+        else:
+            X, y = make_classification(
+                n, d, n_informative=min(d // 2, 20), n_classes=classes, flip_y=0.05, random_state=0
+            )
+            ref, ours = xgb.XGBClassifier, getattr(kanok, "XGBClassifier", None)
+        X, Xt, y, yt = train_test_split(X.astype(np.float32), y, random_state=0)
+        models = {f"xgboost, {j} threads": ref(tree_method="hist", n_jobs=j) for j in dict.fromkeys(jobs)}
+        if ours is not None:
+            models["kanok"] = ours()
+        fits, predicts = {}, {}
+        for times, run in [(fits, lambda m: m.fit(X, y)), (predicts, lambda m: m.predict(X))]:
+            for m in models.values():
+                run(m)
+            for _ in range(3):
+                for name, m in models.items():
+                    time.sleep(0.5)
+                    t = time.perf_counter()
+                    run(m)
+                    times.setdefault(name, []).append(time.perf_counter() - t)
+        for name, m in models.items():
+            fit, predict = fits[name], predicts[name]
+            xgboost_rows.append(
+                (
+                    f"{kind}, {len(X):,} x {d}",
+                    name,
+                    fmt(min(fit)),
+                    fmt(float(np.median(fit))),
+                    fmt(min(predict)),
+                    fmt(float(np.median(predict))),
+                    f"{m.score(Xt, yt):.4f}",
+                )
+            )
+            print(*xgboost_rows[-1], sep=" | ", file=sys.stderr, flush=True)
+        if ours is not None:
+            for what, times in [("fit", fits), ("predict", predicts)]:
+                best = min(min(t) for name, t in times.items() if name != "kanok")
+                row(f"XGBoost {kind} {what}, {len(X):,} x {d}", "xgboost", best, min(times["kanok"]))
+
+    for n, d in [(20_000, 20), (100_000, 50), (1_000_000, 20), (100_000, 500)]:
+        case("regression", n // s, d)
+        case("binary", n // s, d, 2)
+    case("5 classes", 100_000 // s, 20, 5)
+
+
+def physical_cores() -> int:
+    """Physical cores (hyperthreads counted once), or all the threads where Linux's list is missing."""
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as f:
+            blocks = f.read().strip().split("\n\n")
+        ids = [dict(line.split("\t:", 1) if "\t:" in line else (line, "") for line in b.splitlines()) for b in blocks]
+        ids = [{k.strip(): v.strip() for k, v in b.items()} for b in ids]
+        return len({(b["physical id"], b["core id"]) for b in ids})
+    except (OSError, KeyError):
+        return os.cpu_count() or 1
+
+
 SECTIONS = {
     "bm25": lambda s: bench_bm25(50_000 // s, 100),
     "cosine": lambda s: bench_cosine(100_000 // s, 384, 100),
@@ -595,6 +675,7 @@ SECTIONS = {
     "gp": bench_gaussian_process,
     "bayes_opt": lambda s: bench_bayes_opt(20 // s),
     "manifold": bench_manifold,
+    "xgboost": bench_xgboost,
 }
 
 
@@ -622,6 +703,11 @@ def main() -> None:
         print("\n| Neighbor search, 15 per row | Method | Time | Recall |")
         print("|---|---|---|---|")
     for r in neighbor_rows:
+        print("| " + " | ".join(r) + " |")
+    if xgboost_rows:
+        print("\n| Data | Library | Fit | Median | Predict | Median | Held-out score |")
+        print("|---|---|---|---|---|---|---|")
+    for r in xgboost_rows:
         print("| " + " | ".join(r) + " |")
     if compression_rows:
         print("\n| Compression | Fit time | Recall@10 | 1000 cosine queries | Index size |")
