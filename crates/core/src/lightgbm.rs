@@ -43,6 +43,18 @@ pub enum Missing {
     NaN,
 }
 
+/// How the rows of each tree are chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sampling {
+    /// All rows, or a random share of them with `subsample` and `subsample_freq` (default).
+    #[default]
+    Bagging,
+    /// Gradient-based one-side sampling: the `top_rate` share of rows with the largest
+    /// `|gradient × hessian|`, and an `other_rate` share of the others drawn at random, their
+    /// gradients scaled up to make up for the rest. Starts after `1 / learning_rate` rounds.
+    Goss,
+}
+
 /// Settings shared by [`LgbmRegressor`] and [`LgbmClassifier`].
 #[derive(Debug, Clone, PartialEq)]
 struct Params {
@@ -68,6 +80,9 @@ struct Params {
     cat_smooth: f64,
     cat_l2: f64,
     min_data_per_group: usize,
+    data_sample_strategy: Sampling,
+    top_rate: f64,
+    other_rate: f64,
 }
 
 impl Default for Params {
@@ -95,6 +110,9 @@ impl Default for Params {
             cat_smooth: 10.,
             cat_l2: 10.,
             min_data_per_group: 100,
+            data_sample_strategy: Sampling::Bagging,
+            top_rate: 0.2,
+            other_rate: 0.1,
         }
     }
 }
@@ -162,6 +180,12 @@ macro_rules! param_setters {
             cat_l2: f64,
             /// Fewest rows per added group of categories in a categorical split (default 100).
             min_data_per_group: usize,
+            /// How the rows of each tree are chosen (default [`Sampling::Bagging`]).
+            data_sample_strategy: Sampling,
+            /// With [`Sampling::Goss`], the share of rows kept for their large gradients (default 0.2).
+            top_rate: f64,
+            /// With [`Sampling::Goss`], the share of rows drawn from the others (default 0.1).
+            other_rate: f64,
         }
     };
 }
@@ -446,6 +470,20 @@ impl Params {
         for (name, v) in [("cat_smooth", self.cat_smooth), ("cat_l2", self.cat_l2)] {
             check_non_negative(name, v)?;
         }
+        if self.data_sample_strategy == Sampling::Goss {
+            if !(self.top_rate > 0.
+                && self.other_rate > 0.
+                && self.top_rate + self.other_rate <= 1.)
+            {
+                return invalid(format!(
+                    "top_rate and other_rate must be > 0 with a sum <= 1, got {} and {}",
+                    self.top_rate, self.other_rate
+                ));
+            }
+            if self.subsample < 1. && self.subsample_freq > 0 {
+                return invalid("subsample can't be used with GOSS".into());
+            }
+        }
         if self.max_cat_threshold == 0 {
             return invalid("max_cat_threshold must be >= 1".into());
         }
@@ -456,6 +494,80 @@ impl Params {
             return invalid("early_stopping_round needs an evaluation set".into());
         }
         Ok(())
+    }
+}
+
+/// One generator per 1024 rows, as LightGBM draws rows.
+fn block_randoms(n: usize, seed: i32) -> Vec<Random> {
+    (0..n.div_ceil(1024))
+        .map(|b| Random::new(seed.wrapping_add(b as i32)))
+        .collect()
+}
+
+/// LightGBM's `GOSSStrategy`, on one block of rows (as lightgbm on one thread).
+struct Goss {
+    random: Vec<Random>,
+    top_rate: f64,
+    other_rate: f64,
+    /// The first round that samples.
+    start: usize,
+    bag: Vec<u32>,
+    magnitude: Vec<f32>,
+}
+
+impl Goss {
+    fn new(n: usize, p: &Params, seed: i32) -> Option<Self> {
+        (p.data_sample_strategy == Sampling::Goss).then(|| Self {
+            random: block_randoms(n, seed),
+            top_rate: p.top_rate,
+            other_rate: p.other_rate,
+            start: (1. / p.learning_rate) as usize,
+            bag: Vec::new(),
+            magnitude: Vec::new(),
+        })
+    }
+
+    /// The rows of round `round` (`None` for all), with the gradients of the rows drawn at
+    /// random scaled up.
+    fn rows(&mut self, round: usize, grads: &mut [Vec<GradPair>]) -> Option<&[u32]> {
+        if round < self.start {
+            return None;
+        }
+        let n = grads[0].len();
+        self.magnitude.clear();
+        self.magnitude.extend((0..n).map(|i| {
+            grads
+                .iter()
+                .fold(0f32, |s, g| s + (g[i][0] * g[i][1]).abs())
+        }));
+        let cnt = n as i64;
+        let top_k = ((cnt as f64 * self.top_rate) as i64).max(1);
+        let other_k = (cnt as f64 * self.other_rate) as i64;
+        let mut sorted = self.magnitude.clone();
+        let (_, &mut threshold, _) =
+            sorted.select_nth_unstable_by(top_k as usize - 1, |a, b| b.total_cmp(a));
+        let multiply = (cnt - top_k) as f32 / other_k as f32;
+        self.bag.clear();
+        let mut big = 0;
+        for (i, &m) in self.magnitude.iter().enumerate() {
+            if m >= threshold {
+                self.bag.push(i as u32);
+                big += 1;
+                continue;
+            }
+            let sampled = self.bag.len() as i64 - big;
+            let need = other_k - sampled;
+            let rest = (cnt - i as i64) - (top_k - big);
+            let prob = need as f64 / rest as f64;
+            if f64::from(self.random[i / 1024].next_float()) < prob {
+                self.bag.push(i as u32);
+                for g in grads.iter_mut() {
+                    g[i][0] *= multiply;
+                    g[i][1] *= multiply;
+                }
+            }
+        }
+        Some(&self.bag)
     }
 }
 
@@ -511,9 +623,8 @@ impl Bagging {
         if !(p.subsample < 1. && p.subsample_freq > 0) {
             return None;
         }
-        let blocks = n.div_ceil(1024);
         Some(Self {
-            random: (0..blocks).map(|b| Random::new(seed + b as i32)).collect(),
+            random: block_randoms(n, seed),
             fraction: p.subsample,
             freq: p.subsample_freq,
             bag: Vec::new(),
@@ -596,6 +707,7 @@ fn train(
     let mut eval_scores = vec![0.; eval.as_ref().map_or(0, |e| e.1.len()) * columns];
     let mut grads: Vec<Vec<GradPair>> = vec![vec![[0.; 2]; n]; columns];
     let mut bagging = Bagging::new(n, p, seeds.bagging);
+    let mut goss = Goss::new(n, p, seeds.bagging);
     let mut sampler = Columns::new(data.n_inner(), p.colsample_bytree, seeds.feature_fraction);
     let mut work = Workspace::default();
     let mut model = LgbmModel {
@@ -608,7 +720,10 @@ fn train(
     let mut best = None::<(usize, f64)>;
     for round in 0..p.n_estimators {
         objective.gradients(&scores, y, w, &mut grads);
-        let bag = bagging.as_mut().map(|b| b.rows(round, n).to_vec());
+        let mut bag = bagging.as_mut().map(|b| b.rows(round, n).to_vec());
+        if let Some(goss) = &mut goss {
+            bag = goss.rows(round, &mut grads).map(<[u32]>::to_vec);
+        }
         let mut grew = false;
         for (column, grads) in grads.iter().enumerate() {
             let mut tree = None;

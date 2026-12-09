@@ -77,6 +77,9 @@ class _BaseLGBM(_BaseEstimator):
         cat_smooth: float = 10.0,
         cat_l2: float = 10.0,
         min_data_per_group: int = 100,
+        data_sample_strategy: str = "bagging",
+        top_rate: float = 0.2,
+        other_rate: float = 0.1,
     ):
         self.boosting_type = boosting_type
         self.num_leaves = num_leaves
@@ -101,10 +104,17 @@ class _BaseLGBM(_BaseEstimator):
         self.cat_smooth = cat_smooth
         self.cat_l2 = cat_l2
         self.min_data_per_group = min_data_per_group
+        self.data_sample_strategy = data_sample_strategy
+        self.top_rate = top_rate
+        self.other_rate = other_rate
 
     def _params(self) -> dict:
-        if self.boosting_type != "gbdt":
-            raise ValueError(f"boosting_type must be 'gbdt', got {self.boosting_type!r}")
+        if self.boosting_type not in ("gbdt", "goss"):
+            raise ValueError(f"boosting_type must be 'gbdt' or 'goss', got {self.boosting_type!r}")
+        if self.data_sample_strategy not in ("bagging", "goss"):
+            raise ValueError(
+                f"data_sample_strategy must be 'bagging' or 'goss', got {self.data_sample_strategy!r}"
+            )
         if self.importance_type not in ("split", "gain"):
             raise ValueError(f"importance_type must be 'split' or 'gain', got {self.importance_type!r}")
         params = {}
@@ -139,8 +149,13 @@ class _BaseLGBM(_BaseEstimator):
             "reg_lambda",
             "cat_smooth",
             "cat_l2",
+            "top_rate",
+            "other_rate",
         ]:
             params[name] = float(getattr(self, name))
+        # As lightgbm reads boosting_type="goss": gbdt with GOSS.
+        goss = self.boosting_type == "goss" or self.data_sample_strategy == "goss"
+        params["data_sample_strategy"] = "goss" if goss else "bagging"
         params["random_state"] = _lgbm_seed(self.random_state)
         return params
 
@@ -183,7 +198,8 @@ class LGBMRegressor(_BaseLGBM):
     """LightGBM for regression (squared error).
 
     Args:
-        boosting_type: only ``"gbdt"``.
+        boosting_type: ``"gbdt"``; ``"goss"`` is read as ``"gbdt"`` with
+            ``data_sample_strategy="goss"``, as lightgbm reads it.
         num_leaves: most leaves of each tree (default 31).
         max_depth: deepest allowed leaf; ``-1`` (default) for no limit.
         learning_rate: shrinks each tree's contribution (default 0.1).
@@ -209,6 +225,13 @@ class LGBMRegressor(_BaseLGBM):
             and the fewest rows a category needs to be considered (default 10).
         cat_l2: L2 penalty added to ``reg_lambda`` for splits of several categories (default 10).
         min_data_per_group: fewest rows per group of categories added to a split (default 100).
+        data_sample_strategy: ``"bagging"`` (default: all rows, or ``subsample`` of them) or ``"goss"``:
+            gradient-based one-side sampling, which from round ``1 / learning_rate`` on keeps the
+            ``top_rate`` share of rows with the largest ``|gradient × hessian|`` and draws an
+            ``other_rate`` share of the others, their gradients scaled up to stand for the rest.
+            The draws are those of lightgbm on one thread.
+        top_rate: share of rows GOSS keeps for their gradients (default 0.2).
+        other_rate: share of rows GOSS draws from the others (default 0.1).
     """
 
     _estimator_type = "regressor"

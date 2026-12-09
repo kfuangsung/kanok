@@ -224,6 +224,23 @@ def test_same_trees_with_categorical_features(kind, params):
         assert_same_predictions(ours, ref, data, kind)
 
 
+@pytest.mark.parametrize("kind", ["regression", 2, 3])
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"data_sample_strategy": "goss"},
+        {"data_sample_strategy": "goss", "top_rate": 0.3, "other_rate": 0.2, "random_state": 8},
+        {"boosting_type": "goss", "learning_rate": 0.5, "colsample_bytree": 0.7},
+    ],
+)
+def test_same_trees_with_goss(kind, params):
+    X, y = dataset(kind, n=5000, missing=0.05)
+    ours, ref = pair(kind, n_estimators=16, **params)
+    ours.fit(X, y), ref.fit(X, y)
+    assert assert_same_trees(ours, ref, X) > 100
+    assert_same_predictions(ours, ref, X, kind)
+
+
 def test_a_class_without_rows_gets_no_trees():
     X, y = dataset(3)
     y = np.where(y == 1, 3, y)  # classes 0, 2 and 3 only: kanok's labels are 0..2, lightgbm's 0..3
@@ -347,6 +364,9 @@ def test_bad_input():
         {"early_stopping_round": 5},  # without eval_set
         {"max_cat_threshold": 0},
         {"cat_smooth": -1.0},
+        {"data_sample_strategy": "random"},
+        {"data_sample_strategy": "goss", "top_rate": 0.7, "other_rate": 0.4},
+        {"data_sample_strategy": "goss", "subsample": 0.5, "subsample_freq": 1},
     ]:
         with pytest.raises(ValueError):
             kanok.LGBMRegressor(**params).fit(X, y)
