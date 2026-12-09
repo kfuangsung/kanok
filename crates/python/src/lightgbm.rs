@@ -2,7 +2,9 @@
 //!
 //! The scikit-learn-style estimators live in Python (`kanok/lightgbm.py`).
 
-use kanok_core::lightgbm::{Importance, LgbmClassifier, LgbmModel, LgbmRegressor, Missing};
+use kanok_core::lightgbm::{
+    Importance, LgbmClassifier, LgbmModel, LgbmRegressor, Missing, Sampling,
+};
 use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike1, PyArrayLike2};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -128,6 +130,13 @@ macro_rules! configure {
             .cat_smooth(k.cat_smooth)
             .cat_l2(k.cat_l2)
             .min_data_per_group(k.min_data_per_group)
+            .data_sample_strategy(if k.data_sample_strategy == "goss" {
+                Sampling::Goss
+            } else {
+                Sampling::Bagging
+            })
+            .top_rate(k.top_rate)
+            .other_rate(k.other_rate)
     }};
 }
 
@@ -157,6 +166,10 @@ pub struct Params {
     cat_smooth: f64,
     cat_l2: f64,
     min_data_per_group: usize,
+    /// ``"bagging"`` or ``"goss"``.
+    data_sample_strategy: String,
+    top_rate: f64,
+    other_rate: f64,
 }
 
 /// Fits LightGBM with squared error; ``eval`` is ``(X, y)`` for early stopping.

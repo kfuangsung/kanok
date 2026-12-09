@@ -335,3 +335,47 @@ fn categorical_bins() {
     assert_eq!((m.bin(f64::NAN), m.bin(-3.)), (0, 0));
     assert_eq!(m.most_freq_bin, 1);
 }
+
+#[test]
+fn goss_samples_after_the_first_rounds() {
+    let (x, y) = data(20_000, 6, 1000., 0.1, 4);
+    let fit = |sampling| {
+        LgbmRegressor::new()
+            .n_estimators(30)
+            .learning_rate(0.2)
+            .data_sample_strategy(sampling)
+            .fit(x.view(), y.view())
+            .unwrap()
+    };
+    let (all, goss) = (fit(Sampling::Bagging), fit(Sampling::Goss));
+    // The first 1 / learning_rate = 5 rounds see every row, the next ones 30% of them.
+    assert_eq!(all.trees()[..5], goss.trees()[..5]);
+    assert_eq!(goss.trees()[5][0].count, 6000);
+    let mse = |m: &LgbmModel| {
+        let p = m.predict(x.view()).unwrap();
+        p.column(0)
+            .iter()
+            .zip(&y)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>()
+            / 20_000.
+    };
+    assert!(
+        mse(&goss) < 1.2 * mse(&all),
+        "{} vs {}",
+        mse(&goss),
+        mse(&all)
+    );
+    let one = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| fit(Sampling::Goss));
+    assert_eq!(one, goss);
+    let err = LgbmRegressor::new()
+        .data_sample_strategy(Sampling::Goss)
+        .top_rate(0.8)
+        .other_rate(0.3)
+        .fit(x.view(), y.view());
+    assert!(err.is_err());
+}
