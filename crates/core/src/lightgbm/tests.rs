@@ -246,10 +246,92 @@ fn bad_parameters_and_input() {
     err(LgbmRegressor::new()
         .early_stopping_round(Some(3))
         .fit(x.view(), y.view()));
+    err(LgbmRegressor::new()
+        .categorical_feature(vec![3])
+        .fit(x.view(), y.view()));
+    err(LgbmRegressor::new()
+        .max_cat_threshold(0)
+        .fit(x.view(), y.view()));
     let mut bad = x.clone();
     bad[[0, 0]] = f32::INFINITY;
     err(LgbmRegressor::new().fit(bad.view(), y.view()));
     err(LgbmClassifier::new().fit(x.view(), Array1::zeros(100).view()));
     let m = LgbmRegressor::new().fit(x.view(), y.view()).unwrap();
     assert!(m.predict(Array2::zeros((1, 2)).view()).is_err());
+}
+
+/// A target that depends on the category only, through categories in no order.
+fn categorical_data(n: usize, categories: usize) -> (Array2<f32>, Array1<f64>) {
+    let mut next = uniform(3);
+    let effect: Vec<f64> = (0..categories).map(|_| next()).collect();
+    let x = Array2::from_shape_simple_fn((n, 2), || {
+        (((next() + 1.) / 2. * categories as f64) as usize).min(categories - 1) as f32
+    });
+    let y = x
+        .rows()
+        .into_iter()
+        .map(|r| effect[r[0] as usize] + 0.01 * next())
+        .collect();
+    (x, y)
+}
+
+#[test]
+fn categorical_features_split_on_sets_of_categories() {
+    for (categories, onehot) in [(3, true), (20, false)] {
+        let (x, y) = categorical_data(3000, categories);
+        let m = LgbmRegressor::new()
+            .categorical_feature(vec![0])
+            .min_data_per_group(10)
+            .fit(x.view(), y.view())
+            .unwrap();
+        let splits: Vec<&Node> = m.trees()[1..]
+            .iter()
+            .flatten()
+            .filter(|n| n.left.is_some())
+            .collect();
+        assert!(splits.iter().any(|n| n.categories.is_some()));
+        for n in splits.iter().filter(|n| n.feature == 0) {
+            let c = n.categories.as_ref().expect("categorical");
+            assert!(c.windows(2).all(|w| w[0] < w[1]));
+            if onehot {
+                assert_eq!(c.len(), 1);
+            }
+        }
+        let p = m.predict(x.view()).unwrap();
+        let mse = p
+            .column(0)
+            .iter()
+            .zip(&y)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>()
+            / 3000.;
+        assert!(mse < 1e-3, "{categories}: {mse}");
+        // Missing, negative and unseen categories all go right.
+        let odd = array![[f32::NAN, 0.], [-1., 0.], [1e6, 0.]];
+        let p = m.predict(odd.view()).unwrap();
+        assert_eq!(p[[0, 0]], p[[1, 0]]);
+        assert_eq!(p[[0, 0]], p[[2, 0]]);
+    }
+}
+
+#[test]
+fn categorical_bins() {
+    let p = bins::BinParams {
+        max_bin: 255,
+        min_data_in_bin: 3,
+        min_data_in_leaf: 20,
+        sample: 200_000,
+        seed: 1,
+    };
+    // 0 × 50, 1 × 30, 2 × 15, 7 × 4, 9 × 1: zeros aren't passed, as when sampled.
+    let mut values = vec![1.; 30];
+    values.extend([2.; 15]);
+    values.extend([7.; 4]);
+    values.push(9.);
+    let m = bins::Mapper::find(values, 100, &p, 20, true);
+    assert_eq!(m.categories, vec![-1, 0, 1, 2, 7]);
+    assert_eq!(m.missing, Missing::NaN);
+    assert_eq!((m.bin(0.), m.bin(1.5), m.bin(7.), m.bin(9.)), (1, 2, 4, 0));
+    assert_eq!((m.bin(f64::NAN), m.bin(-3.)), (0, 0));
+    assert_eq!(m.most_freq_bin, 1);
 }

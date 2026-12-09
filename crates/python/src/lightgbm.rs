@@ -85,6 +85,8 @@ impl PyLgbmModel {
         out.set_item("default_left", default_left.collect::<Vec<_>>())?;
         let nan = nodes.iter().map(|n| n.missing == Missing::NaN);
         out.set_item("missing_nan", nan.collect::<Vec<_>>())?;
+        let categories = nodes.iter().map(|n| n.categories.clone());
+        out.set_item("categories", categories.collect::<Vec<_>>())?;
         for (name, values) in [
             ("threshold", nodes.iter().map(|n| n.threshold).collect()),
             ("value", nodes.iter().map(|n| n.value).collect()),
@@ -120,6 +122,12 @@ macro_rules! configure {
             .reg_lambda(k.reg_lambda)
             .early_stopping_round(k.early_stopping_round)
             .random_state(k.random_state)
+            .categorical_feature(k.categorical_feature)
+            .max_cat_to_onehot(k.max_cat_to_onehot)
+            .max_cat_threshold(k.max_cat_threshold)
+            .cat_smooth(k.cat_smooth)
+            .cat_l2(k.cat_l2)
+            .min_data_per_group(k.min_data_per_group)
     }};
 }
 
@@ -143,6 +151,12 @@ pub struct Params {
     reg_lambda: f64,
     early_stopping_round: Option<usize>,
     random_state: Option<i32>,
+    categorical_feature: Vec<usize>,
+    max_cat_to_onehot: usize,
+    max_cat_threshold: usize,
+    cat_smooth: f64,
+    cat_l2: f64,
+    min_data_per_group: usize,
 }
 
 /// Fits LightGBM with squared error; ``eval`` is ``(X, y)`` for early stopping.

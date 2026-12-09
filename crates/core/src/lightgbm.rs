@@ -62,6 +62,12 @@ struct Params {
     reg_lambda: f64,
     early_stopping_round: Option<usize>,
     random_state: Option<i32>,
+    categorical_feature: Vec<usize>,
+    max_cat_to_onehot: usize,
+    max_cat_threshold: usize,
+    cat_smooth: f64,
+    cat_l2: f64,
+    min_data_per_group: usize,
 }
 
 impl Default for Params {
@@ -83,6 +89,12 @@ impl Default for Params {
             reg_lambda: 0.,
             early_stopping_round: None,
             random_state: None,
+            categorical_feature: Vec::new(),
+            max_cat_to_onehot: 4,
+            max_cat_threshold: 32,
+            cat_smooth: 10.,
+            cat_l2: 10.,
+            min_data_per_group: 100,
         }
     }
 }
@@ -135,6 +147,21 @@ macro_rules! param_setters {
             /// LightGBM's `seed`, from which the samples of rows and features are drawn; `None`
             /// uses LightGBM's default seeds.
             random_state: Option<i32>,
+            /// Features holding categories: whole numbers, with negative values counting as
+            /// missing (default none).
+            categorical_feature: Vec<usize>,
+            /// Categorical features with at most this many bins (one per category, plus one for
+            /// missing and rare values) split one category from the rest (default 4).
+            max_cat_to_onehot: usize,
+            /// Most categories on the left of a categorical split (default 32).
+            max_cat_threshold: usize,
+            /// Added to a category's sum of second derivatives when ordering the categories, and
+            /// the fewest rows a category needs to be ordered (default 10).
+            cat_smooth: f64,
+            /// L2 penalty added to `reg_lambda` for splits of several categories (default 10).
+            cat_l2: f64,
+            /// Fewest rows per added group of categories in a categorical split (default 100).
+            min_data_per_group: usize,
         }
     };
 }
@@ -237,6 +264,9 @@ pub struct Node {
     /// Whether a missing value goes left (when `missing` is [`Missing::NaN`]).
     pub default_left: bool,
     pub missing: Missing,
+    /// For a split on a categorical feature, the categories that go left, in order; all other
+    /// values, missing and negative ones included, go right. `threshold` is then unused.
+    pub categories: Option<Vec<i32>>,
     /// A leaf's prediction (learning rate included); for a split, what it was as a leaf.
     pub value: f64,
     /// How much the split lowers the loss.
@@ -248,6 +278,9 @@ pub struct Node {
 
 impl Node {
     fn goes_left(&self, v: f32) -> bool {
+        if let Some(categories) = &self.categories {
+            return !v.is_nan() && v as i32 >= 0 && categories.binary_search(&(v as i32)).is_ok();
+        }
         let v = f64::from(v);
         if v.is_nan() {
             return match self.missing {
@@ -410,6 +443,12 @@ impl Params {
                 return invalid(format!("{name} must be in (0, 1], got {v}"));
             }
         }
+        for (name, v) in [("cat_smooth", self.cat_smooth), ("cat_l2", self.cat_l2)] {
+            check_non_negative(name, v)?;
+        }
+        if self.max_cat_threshold == 0 {
+            return invalid("max_cat_threshold must be >= 1".into());
+        }
         if self.early_stopping_round == Some(0) {
             return invalid("early_stopping_round must be >= 1".into());
         }
@@ -524,6 +563,16 @@ fn train(
     let (n, columns) = (x.nrows(), objective.columns());
     let w: Option<Vec<f32>> = sample_weight.map(|w| w.iter().map(|&v| v as f32).collect());
     let w = w.as_deref();
+    let mut categorical = vec![false; x.ncols()];
+    for &f in &p.categorical_feature {
+        if f >= x.ncols() {
+            return Err(KanokError::InvalidParameter(format!(
+                "categorical_feature {f} is out of range for {} features",
+                x.ncols()
+            )));
+        }
+        categorical[f] = true;
+    }
     let seeds = Seeds::new(p.random_state);
     let data = Dataset::new(
         x,
@@ -534,6 +583,7 @@ fn train(
             sample: p.subsample_for_bin,
             seed: seeds.data,
         },
+        &categorical,
     );
     let (init, need_train) = objective.init(y, w);
     let init: Vec<f64> = init
@@ -577,7 +627,7 @@ fn train(
                     if round == 0 && init[column] != 0. {
                         add_bias(&mut grown, init[column]);
                     }
-                    tree = Some(nodes(&grown));
+                    tree = Some(nodes(&grown, &data));
                 }
             }
             let tree = tree.unwrap_or_else(|| {
@@ -677,7 +727,9 @@ fn add_by_bins(tree: &Grown, data: &Dataset, column: usize, columns: usize, scor
                 let node = &tree.inner[at as usize];
                 let mapper = data.mapper(node.inner);
                 let bin = data.code(node.inner, row);
-                let left = if mapper.missing == Missing::NaN && bin == mapper.num_bin - 1 {
+                let left = if !node.left_bins.is_empty() {
+                    node.left_bins[bin]
+                } else if mapper.missing == Missing::NaN && bin == mapper.num_bin - 1 {
                     node.default_left
                 } else {
                     bin as u32 <= node.threshold_bin
@@ -695,6 +747,7 @@ fn leaf_node(value: f64, count: u32) -> Node {
         threshold: 0.,
         default_left: false,
         missing: Missing::None,
+        categories: None,
         value,
         gain: 0.,
         count,
@@ -703,8 +756,20 @@ fn leaf_node(value: f64, count: u32) -> Node {
 }
 
 /// The tree as nodes with each node's children next to each other.
-fn nodes(tree: &Grown) -> Vec<Node> {
-    fn fill(tree: &Grown, child: i32, at: usize, out: &mut Vec<Node>) {
+fn nodes(tree: &Grown, data: &Dataset) -> Vec<Node> {
+    fn categories(data: &Dataset, inner: &grow::Inner) -> Option<Vec<i32>> {
+        if inner.left_bins.is_empty() {
+            return None;
+        }
+        let mapper = data.mapper(inner.inner);
+        let mut c: Vec<i32> = (inner.left_bins.iter().enumerate())
+            .filter(|(_, l)| **l)
+            .map(|(b, _)| mapper.categories[b])
+            .collect();
+        c.sort_unstable();
+        Some(c)
+    }
+    fn fill(tree: &Grown, data: &Dataset, child: i32, at: usize, out: &mut Vec<Node>) {
         if child < 0 {
             let leaf = &tree.leaves[!child as usize];
             out[at] = Node {
@@ -723,17 +788,19 @@ fn nodes(tree: &Grown) -> Vec<Node> {
             threshold: inner.threshold,
             default_left: inner.default_left,
             missing: inner.missing,
+            categories: categories(data, inner),
             value: inner.value,
             gain: inner.gain,
             count: inner.count,
             weight: inner.weight,
         };
-        fill(tree, inner.left, left, out);
-        fill(tree, inner.right, left + 1, out);
+        fill(tree, data, inner.left, left, out);
+        fill(tree, data, inner.right, left + 1, out);
     }
     let mut out = vec![leaf_node(0., 0)];
     fill(
         tree,
+        data,
         if tree.inner.is_empty() { -1 } else { 0 },
         0,
         &mut out,
