@@ -583,37 +583,40 @@ def bench_neighbors(x: np.ndarray, jobs: int) -> None:
         print(*neighbor_rows[-1], file=sys.stderr, flush=True)
 
 
-xgboost_rows: list[tuple[str, ...]] = []
+boosting_rows: list[tuple[str, ...]] = []
 
 
-def bench_xgboost(s: int) -> None:
-    """XGBRegressor and XGBClassifier vs XGBoost's CPU ``hist``: fit (binning included) and predict.
+def bench_boosting(name: str, module: str, s: int, ref_args: dict, jobs_arg: str) -> None:
+    """kanok's {Name}Regressor and {Name}Classifier against the library they follow: fit (binning
+    included) and predict, with time and held-out score.
 
-    XGBoost runs with its default threads, with one per physical core and with one per
-    performance core (it is often fastest there on hybrid CPUs), and the best counts. The pause before each run lets OpenMP threads of the last one stop spinning.
-    For one thread: RAYON_NUM_THREADS=1 KANOK_JOBS=1.
+    The library runs with its default threads, with one per physical core and with one per
+    performance core (it is often fastest there on hybrid CPUs). The pause before each run lets
+    OpenMP threads of the last one stop spinning. For one thread: RAYON_NUM_THREADS=1 KANOK_JOBS=1.
     """
     try:
-        import xgboost as xgb
+        lib = __import__(module)
         from sklearn.datasets import make_classification, make_friedman1
         from sklearn.model_selection import train_test_split
     except ImportError:
-        print("xgboost or scikit-learn not installed: skipping XGBoost", file=sys.stderr)
+        print(f"{module} or scikit-learn not installed: skipping {name}", file=sys.stderr)
         return
-    print(f"xgboost {xgb.__version__}", file=sys.stderr)
+    print(f"{module} {lib.__version__}", file=sys.stderr)
     jobs = [1] if os.environ.get("KANOK_JOBS") == "1" else [os.cpu_count(), physical_cores(), performance_cores()]
+    prefix = {"xgboost": "XGB", "lightgbm": "LGBM"}[module]
 
     def case(kind, n, d, classes=0):
         if kind == "regression":
             X, y = make_friedman1(n, d, noise=1.0, random_state=0)
-            ref, ours = xgb.XGBRegressor, getattr(kanok, "XGBRegressor", None)
+            suffix = "Regressor"
         else:
             X, y = make_classification(
                 n, d, n_informative=min(d // 2, 20), n_classes=classes, flip_y=0.05, random_state=0
             )
-            ref, ours = xgb.XGBClassifier, getattr(kanok, "XGBClassifier", None)
+            suffix = "Classifier"
+        ref, ours = getattr(lib, prefix + suffix), getattr(kanok, prefix + suffix, None)
         X, Xt, y, yt = train_test_split(X.astype(np.float32), y, random_state=0)
-        models = {f"xgboost, {j} threads": ref(tree_method="hist", n_jobs=j) for j in dict.fromkeys(jobs)}
+        models = {f"{module}, {j} threads": ref(**ref_args, **{jobs_arg: j}) for j in dict.fromkeys(jobs)}
         if ours is not None:
             models["kanok"] = ours()
         fits, predicts = {}, {}
@@ -621,17 +624,17 @@ def bench_xgboost(s: int) -> None:
             for m in models.values():
                 run(m)
             for _ in range(3):
-                for name, m in models.items():
+                for label, m in models.items():
                     time.sleep(0.5)
                     t = time.perf_counter()
                     run(m)
-                    times.setdefault(name, []).append(time.perf_counter() - t)
-        for name, m in models.items():
-            fit, predict = fits[name], predicts[name]
-            xgboost_rows.append(
+                    times.setdefault(label, []).append(time.perf_counter() - t)
+        for label, m in models.items():
+            fit, predict = fits[label], predicts[label]
+            boosting_rows.append(
                 (
-                    f"{kind}, {len(X):,} x {d}",
-                    name,
+                    f"{name} {kind}, {len(X):,} x {d}",
+                    label,
                     fmt(min(fit)),
                     fmt(float(np.median(fit))),
                     fmt(min(predict)),
@@ -639,16 +642,26 @@ def bench_xgboost(s: int) -> None:
                     f"{m.score(Xt, yt):.4f}",
                 )
             )
-            print(*xgboost_rows[-1], sep=" | ", file=sys.stderr, flush=True)
+            print(*boosting_rows[-1], sep=" | ", file=sys.stderr, flush=True)
         if ours is not None:
             for what, times in [("fit", fits), ("predict", predicts)]:
-                best = min(min(t) for name, t in times.items() if name != "kanok")
-                row(f"XGBoost {kind} {what}, {len(X):,} x {d}", "xgboost", best, min(times["kanok"]))
+                best = min(min(t) for label, t in times.items() if label != "kanok")
+                row(f"{name} {kind} {what}, {len(X):,} x {d}", module, best, min(times["kanok"]))
 
     for n, d in [(20_000, 20), (100_000, 50), (1_000_000, 20), (100_000, 500)]:
         case("regression", n // s, d)
         case("binary", n // s, d, 2)
     case("5 classes", 100_000 // s, 20, 5)
+
+
+def bench_xgboost(s: int) -> None:
+    """XGBRegressor and XGBClassifier vs XGBoost's CPU ``hist``."""
+    bench_boosting("XGBoost", "xgboost", s, {"tree_method": "hist"}, "n_jobs")
+
+
+def bench_lightgbm(s: int) -> None:
+    """LGBMRegressor and LGBMClassifier vs LightGBM's CPU ``gbdt``, both at their defaults."""
+    bench_boosting("LightGBM", "lightgbm", s, {"verbose": -1}, "n_jobs")
 
 
 def performance_cores() -> int:
@@ -690,6 +703,7 @@ SECTIONS = {
     "bayes_opt": lambda s: bench_bayes_opt(20 // s),
     "manifold": bench_manifold,
     "xgboost": bench_xgboost,
+    "lightgbm": bench_lightgbm,
 }
 
 
@@ -718,10 +732,10 @@ def main() -> None:
         print("|---|---|---|---|")
     for r in neighbor_rows:
         print("| " + " | ".join(r) + " |")
-    if xgboost_rows:
+    if boosting_rows:
         print("\n| Data | Library | Fit | Median | Predict | Median | Held-out score |")
         print("|---|---|---|---|---|---|---|")
-    for r in xgboost_rows:
+    for r in boosting_rows:
         print("| " + " | ".join(r) + " |")
     if compression_rows:
         print("\n| Compression | Fit time | Recall@10 | 1000 cosine queries | Index size |")
