@@ -12,10 +12,10 @@
 //!
 //! Only the smaller child's histogram is built from its rows; the other is the parent's minus it.
 
-mod bins;
-mod grow;
-mod histogram;
-mod objective;
+pub(crate) mod bins;
+pub(crate) mod grow;
+pub(crate) mod histogram;
+pub(crate) mod objective;
 mod predict;
 mod split;
 
@@ -295,7 +295,7 @@ impl XgbModel {
 }
 
 /// Checks features: not empty, and no infinity (NaN is a missing value).
-fn check_x(x: ArrayView2<f32>, features: Option<usize>) -> Result<(), KanokError> {
+pub(crate) fn check_x(x: ArrayView2<f32>, features: Option<usize>) -> Result<(), KanokError> {
     if let Some(expected) = features
         && x.ncols() != expected
     {
@@ -321,7 +321,7 @@ fn check_x(x: ArrayView2<f32>, features: Option<usize>) -> Result<(), KanokError
     Ok(())
 }
 
-fn targets(y: ArrayView1<f64>) -> Result<Vec<f32>, KanokError> {
+pub(crate) fn targets(y: ArrayView1<f64>) -> Result<Vec<f32>, KanokError> {
     let y: Vec<f32> = y.iter().map(|&v| v as f32).collect();
     if y.iter().all(|v| v.is_finite()) {
         Ok(y)
@@ -332,7 +332,7 @@ fn targets(y: ArrayView1<f64>) -> Result<Vec<f32>, KanokError> {
     }
 }
 
-fn check_rows(x: ArrayView2<f32>, y: &[f32]) -> Result<(), KanokError> {
+pub(crate) fn check_rows(x: ArrayView2<f32>, y: &[f32]) -> Result<(), KanokError> {
     if x.is_empty() {
         return Err(KanokError::InvalidInput("X has no values".into()));
     }

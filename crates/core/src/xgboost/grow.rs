@@ -404,7 +404,7 @@ fn partition(data: &Binned, nodes: &[Open], work: &mut Workspace) -> Vec<usize> 
 }
 
 /// Puts the blocks' left parts, then their right parts, together in `to`.
-fn gather(to: &mut [u32], from: &[u32], sizes: &[(usize, usize)], n_left: usize) {
+pub(crate) fn gather(to: &mut [u32], from: &[u32], sizes: &[(usize, usize)], n_left: usize) {
     let (mut lefts, mut rights) = to.split_at_mut(n_left);
     let mut jobs = Vec::with_capacity(sizes.len());
     for (block, &(l, r)) in from.chunks(ROWS).zip(sizes) {

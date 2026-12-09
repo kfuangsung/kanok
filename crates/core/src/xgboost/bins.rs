@@ -194,7 +194,7 @@ pub(super) struct Binned {
     pub columns: Vec<Codes>,
 }
 
-pub(super) struct Group {
+pub(crate) struct Group {
     pub features: Range<usize>,
     /// Histogram slots of the group, and where each feature's begin within them.
     pub slots: Range<usize>,
@@ -203,14 +203,14 @@ pub(super) struct Group {
 }
 
 /// `rows × features of the group`; a missing value's code is the feature's number of bins.
-pub(super) enum Codes {
+pub(crate) enum Codes {
     Narrow(Vec<u8>),
     Wide(Vec<u16>),
 }
 
 impl Codes {
     /// One vector per feature.
-    fn columns(&self, width: usize) -> Vec<Self> {
+    pub(crate) fn columns(&self, width: usize) -> Vec<Self> {
         match self {
             Self::Narrow(codes) => transpose(codes, width).map(Self::Narrow).collect(),
             Self::Wide(codes) => transpose(codes, width).map(Self::Wide).collect(),
@@ -230,7 +230,7 @@ fn transpose<C: Code>(codes: &[C], width: usize) -> impl Iterator<Item = Vec<C>>
     columns.into_iter()
 }
 
-pub(super) trait Code: Copy + Send + Sync {
+pub(crate) trait Code: Copy + Send + Sync {
     fn from_bin(bin: usize) -> Self;
     fn index(self) -> usize;
 }

@@ -54,3 +54,7 @@ harness = false
 [[bench]]
 name = "xgboost"
 harness = false
+
+[[bench]]
+name = "lightgbm"
+harness = false

@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 
 /// First and second derivative of the loss for one row.
-pub(super) type GradPair = [f32; 2];
+pub(crate) type GradPair = [f32; 2];
 
 /// The loss being minimized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
