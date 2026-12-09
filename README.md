@@ -421,7 +421,7 @@ let (mean, std) = gp.predict_std(x_test.view(), true)?;
 | kanok-gpu | kanok on the CPU (tests run on a GPU before each release; CI has none) | search: the same hits and scores as scoring every row; k-means from given centers: same labels and `n_iter_`, centers within 1e-9 of the data's scale; PCA: singular values within 1e-4 of the largest, components' cosine above 0.9999; UMAP up to 10,000 rows: the same map |
 | Random projections | scikit-learn | same Johnson–Lindenstrauss size; entry distributions and density; >99% of distances within (1 ± ε) |
 
-The umap-learn and xgboost tests run on one CI job (Ubuntu, Python 3.13) and are skipped without them.
+The umap-learn, xgboost and lightgbm tests run on one CI job (Ubuntu, Python 3.13) and are skipped without them.
 
 `rank_bm25.BM25Okapi` uses a different IDF (with an epsilon floor), so it appears only in the
 speed benchmark.
@@ -829,7 +829,7 @@ Notes:
 
 ```bash
 uv venv && source .venv/bin/activate
-uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn   # umap-learn, xgboost for their tests
+uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn   # umap-learn, xgboost, lightgbm for their tests
 maturin develop --release -m crates/python/Cargo.toml
 pytest crates/python/tests
 cargo test --workspace

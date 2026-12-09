@@ -39,6 +39,8 @@ Generated from the docstrings.
    kanok.GradientBoostingRegressor
    kanok.XGBClassifier
    kanok.XGBRegressor
+   kanok.LGBMClassifier
+   kanok.LGBMRegressor
    kanok.tree.TreeStructure
 ```
 

@@ -11,6 +11,7 @@ from kanok.ensemble import (
     RandomForestRegressor,
 )
 from kanok.gaussian_process import GaussianProcessRegressor
+from kanok.lightgbm import LGBMClassifier, LGBMRegressor
 from kanok.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
 from kanok.manifold import TSNE, UMAP
 from kanok.random_projection import GaussianRandomProjection, SparseRandomProjection
@@ -31,6 +32,8 @@ __all__ = [
     "GradientBoostingRegressor",
     "HNSW",
     "KMeans",
+    "LGBMClassifier",
+    "LGBMRegressor",
     "Lasso",
     "LinearRegression",
     "LogisticRegression",

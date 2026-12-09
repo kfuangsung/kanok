@@ -12,7 +12,7 @@ Setup (the tests compare against reference libraries):
 ```bash
 uv venv && source .venv/bin/activate
 unset CONDA_PREFIX      # maturin refuses to run when VIRTUAL_ENV and CONDA_PREFIX are both set
-uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn    # umap-learn, xgboost for their tests
+uv pip install maturin numpy pytest bm25s rank-bm25 scikit-learn    # umap-learn, xgboost, lightgbm for their tests
 ```
 
 Everything CI checks for the main workspace, in order:

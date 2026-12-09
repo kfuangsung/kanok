@@ -209,6 +209,34 @@ def xgb_classifier_fit(
     eval: tuple[npt.ArrayLike, npt.ArrayLike] | None = None,
 ) -> XgbModel: ...
 
+# LightGBM: fit functions behind kanok.lightgbm.
+class LgbmModel:
+    def predict(self, x: npt.ArrayLike) -> npt.NDArray[np.float64]: ...
+    def margin(self, x: npt.ArrayLike) -> npt.NDArray[np.float64]: ...
+    def feature_importances(self, kind: str) -> npt.NDArray[np.float64]: ...
+    def tree(self, t: int) -> dict[str, Any]: ...
+    @property
+    def eval_loss(self) -> npt.NDArray[np.float64]: ...
+    @property
+    def best_iteration(self) -> int | None: ...
+    @property
+    def n_trees(self) -> int: ...
+
+def lgbm_regressor_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    params: dict[str, Any],
+    sample_weight: npt.ArrayLike | None = None,
+    eval: tuple[npt.ArrayLike, npt.ArrayLike] | None = None,
+) -> LgbmModel: ...
+def lgbm_classifier_fit(
+    x: npt.ArrayLike,
+    y: npt.ArrayLike,
+    params: dict[str, Any],
+    sample_weight: npt.ArrayLike | None = None,
+    eval: tuple[npt.ArrayLike, npt.ArrayLike] | None = None,
+) -> LgbmModel: ...
+
 # K-means: fit function behind kanok.cluster.
 class KMeansModel:
     def __init__(

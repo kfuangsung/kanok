@@ -16,6 +16,7 @@ mod cluster;
 mod decomposition;
 mod ensemble;
 mod gaussian_process;
+mod lightgbm;
 mod linear_model;
 mod manifold;
 mod random_projection;
@@ -367,6 +368,9 @@ fn _kanok(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ensemble::PyGradientBoosting>()?;
     m.add_function(wrap_pyfunction!(ensemble::gb_regressor_fit, m)?)?;
     m.add_function(wrap_pyfunction!(ensemble::gb_classifier_fit, m)?)?;
+    m.add_class::<lightgbm::PyLgbmModel>()?;
+    m.add_function(wrap_pyfunction!(lightgbm::lgbm_regressor_fit, m)?)?;
+    m.add_function(wrap_pyfunction!(lightgbm::lgbm_classifier_fit, m)?)?;
     m.add_class::<xgboost::PyXgbModel>()?;
     m.add_function(wrap_pyfunction!(xgboost::xgb_regressor_fit, m)?)?;
     m.add_function(wrap_pyfunction!(xgboost::xgb_classifier_fit, m)?)?;
