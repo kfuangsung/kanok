@@ -7,7 +7,7 @@ use rayon::prelude::*;
 
 use super::Missing;
 use super::Params;
-use super::bins::Dataset;
+use super::bins::{Dataset, Mapper};
 use super::split::{self, LeafSums, Split};
 use crate::xgboost::bins::{Code, Codes};
 use crate::xgboost::histogram::{self, NodeRows, Sum};
@@ -255,6 +255,10 @@ impl Search<'_> {
                         let positions: Vec<usize> =
                             used.iter().map(|k| k - group.features.start).collect();
                         histogram::build(group, &positions, node, part);
+                        for &k in &used {
+                            let s = &data.slots[k];
+                            fix(&mut part[s.start - start..s.end - start], data.mapper(k), sums);
+                        }
                     }
                     Some(smaller) => {
                         for &k in &used {
@@ -284,6 +288,22 @@ impl Search<'_> {
         }
         (best, ok)
     }
+}
+
+/// LightGBM doesn't add up a feature's most frequent bin: it is the leaf's sums minus the other
+/// bins' (`Dataset::FixHistogram`). Done the same way here, for the same rounding.
+fn fix(hist: &mut [Sum], mapper: &Mapper, sums: LeafSums) {
+    let most = mapper.most_freq_bin;
+    if most == 0 {
+        // The first bin: LightGBM's split search works it out from the leaf's sums itself.
+        return;
+    }
+    let mut fixed = [sums.g, sums.h];
+    for (_, h) in hist.iter().enumerate().filter(|(b, _)| *b != most) {
+        fixed[0] -= h[0];
+        fixed[1] -= h[1];
+    }
+    hist[most] = fixed;
 }
 
 fn take(pool: &mut Vec<Vec<Sum>>, slots: usize) -> Vec<Sum> {
