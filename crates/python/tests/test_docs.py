@@ -18,6 +18,7 @@ MODULES = [
     "kanok.decomposition",
     "kanok.ensemble",
     "kanok.gaussian_process",
+    "kanok.lightgbm",
     "kanok.linear_model",
     "kanok.manifold",
     "kanok.random_projection",
