@@ -257,7 +257,11 @@ impl Search<'_> {
                         histogram::build(group, &positions, node, part);
                         for &k in &used {
                             let s = &data.slots[k];
-                            fix(&mut part[s.start - start..s.end - start], data.mapper(k), sums);
+                            fix(
+                                &mut part[s.start - start..s.end - start],
+                                data.mapper(k),
+                                sums,
+                            );
                         }
                     }
                     Some(smaller) => {
