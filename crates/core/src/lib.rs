@@ -6,6 +6,7 @@ pub mod decomposition;
 pub mod ensemble;
 pub mod error;
 pub mod gaussian_process;
+pub mod lightgbm;
 mod linalg;
 pub mod linear_model;
 pub mod manifold;

@@ -8,7 +8,7 @@ use super::bins::{Binned, Code, Codes, Group};
 use super::objective::GradPair;
 
 /// Sum of gradients and of second derivatives.
-pub(super) type Sum = [f64; 2];
+pub(crate) type Sum = [f64; 2];
 
 /// Rows summed together; more are done in parallel. Fixed, so that the rounding (and with it the
 /// trees) doesn't depend on the number of threads.
@@ -16,7 +16,7 @@ const ROWS: usize = 1 << 14;
 
 /// Rows of a node: all of them, or those listed. `grads` has every row's gradients.
 #[derive(Clone, Copy)]
-pub(super) struct NodeRows<'a> {
+pub(crate) struct NodeRows<'a> {
     pub rows: Option<&'a [u32]>,
     pub grads: &'a [GradPair],
 }
@@ -44,7 +44,7 @@ pub(super) fn total(grads: &[GradPair]) -> Sum {
 
 /// Fills `hist` (the group's slots) from the node's rows. `used` are the positions within the
 /// group of the features to fill.
-pub(super) fn build(group: &Group, used: &[usize], node: NodeRows, hist: &mut [Sum]) {
+pub(crate) fn build(group: &Group, used: &[usize], node: NodeRows, hist: &mut [Sum]) {
     hist.fill([0.; 2]);
     let n = node.len();
     if n <= ROWS {
@@ -117,7 +117,7 @@ fn add_codes<C: Code>(
 }
 
 /// `hist -= other`.
-pub(super) fn subtract(hist: &mut [Sum], other: &[Sum]) {
+pub(crate) fn subtract(hist: &mut [Sum], other: &[Sum]) {
     for (h, o) in hist.iter_mut().zip(other) {
         h[0] -= o[0];
         h[1] -= o[1];
