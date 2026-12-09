@@ -73,9 +73,16 @@ def assert_same_trees(ours, ref, X, gain_tol=1e-4, value_tol=1e-6):
                 assert a["value"][i] == pytest.approx(b["leaf_value"], rel=value_tol, abs=1e-9), (t, i)
                 continue
             assert a["left"][i] >= 0, (t, i)
-            threshold = np.inf if b["threshold"] >= 1e300 else b["threshold"]
-            same = a["feature"][i] == b["split_feature"] and a["threshold"][i] == pytest.approx(threshold, rel=1e-12)
-            assert same, (t, i, a["feature"][i], b["split_feature"], a["gain"][i], b["split_gain"])
+            categories = a["categories"][i]
+            if b["decision_type"] == "==":
+                theirs = sorted(int(c) for c in b["threshold"].split("||"))
+                same = a["feature"][i] == b["split_feature"] and categories == theirs
+                assert same, (t, i, a["feature"][i], b["split_feature"], categories, theirs, a["gain"][i], b["split_gain"])
+            else:
+                threshold = np.inf if b["threshold"] >= 1e300 else b["threshold"]
+                same = categories is None and a["feature"][i] == b["split_feature"]
+                same = same and a["threshold"][i] == pytest.approx(threshold, rel=1e-12)
+                assert same, (t, i, a["feature"][i], b["split_feature"], a["gain"][i], b["split_gain"])
             assert a["gain"][i] == pytest.approx(b["split_gain"], rel=gain_tol, abs=1e-6), (t, i)
             assert a["count"][i] == b["internal_count"], (t, i)
             # lightgbm writes this one with 6 digits.
@@ -84,10 +91,13 @@ def assert_same_trees(ours, ref, X, gain_tol=1e-4, value_tol=1e-6):
             assert a["missing_nan"][i] == nan, (t, i)
             column = X[rows, a["feature"][i]].astype(np.float64)
             missing = np.isnan(column)
-            if nan and missing.any():
-                assert a["default_left"][i] == b["default_left"], (t, i)
+            if categories is not None:
+                goes = np.isin(np.where(missing, -1, column).astype(np.int64), categories)
+            else:
+                if nan and missing.any():
+                    assert a["default_left"][i] == b["default_left"], (t, i)
+                goes = np.where(missing, a["default_left"][i] if nan else 0 <= threshold, column <= threshold)
             compared += 1
-            goes = np.where(missing, a["default_left"][i] if nan else 0 <= threshold, column <= threshold)
             left = a["left"][i]
             todo.append((left, b["left_child"], rows[goes]))
             todo.append((left + 1, b["right_child"], rows[~goes]))
@@ -162,6 +172,56 @@ def test_same_draws_as_lightgbm(params):
     ours.fit(X, y), ref.fit(X, y)
     assert assert_same_trees(ours, ref, X) > 50
     assert_same_predictions(ours, ref, X, "regression")
+
+
+def categories(kind, n=4000, seed=0):
+    """Two numerical features and categorical ones: 3 categories, 12 with missing and negative
+    values, and 60 of very different frequencies (the rarest share bin 0)."""
+    rng = np.random.default_rng(seed)
+    X = np.empty((n, 5), np.float32)
+    X[:, :2] = rng.integers(0, 64, size=(n, 2)) / 64
+    X[:, 2] = rng.integers(0, 3, n)
+    X[:, 3] = rng.integers(-1, 12, n)
+    X[rng.random(n) < 0.05, 3] = np.nan
+    X[:, 4] = np.minimum(rng.zipf(1.3, n) - 1, 59)
+    effect3, effect4 = rng.normal(size=13), rng.normal(size=60)
+    score = (
+        np.sin(4 * X[:, 0])
+        + X[:, 1]
+        + np.array([0.5, -1.0, 1.0])[X[:, 2].astype(int)]
+        + effect3[np.nan_to_num(X[:, 3], nan=-1).astype(int) + 1]
+        + effect4[X[:, 4].astype(int)]
+        + 0.3 * rng.normal(size=n)
+    )
+    if kind == "regression":
+        return X, score
+    return X, np.digitize(score, np.quantile(score, np.arange(1, kind) / kind))
+
+
+@pytest.mark.parametrize("kind", ["regression", 2, 3])
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {"max_cat_to_onehot": 16, "num_leaves": 15},
+        {"cat_smooth": 1.0, "cat_l2": 1.0, "min_data_per_group": 20, "max_cat_threshold": 4},
+        {"reg_alpha": 1.0, "reg_lambda": 2.0, "min_child_samples": 5},
+        # Categories absent from a leaf are ordered by 0 / 0, as lightgbm orders them.
+        {"cat_smooth": 0.0, "min_data_per_group": 10, "max_cat_threshold": 64},
+        {"max_bin": 16, "subsample": 0.7, "subsample_freq": 1, "random_state": 3},
+    ],
+)
+def test_same_trees_with_categorical_features(kind, params):
+    X, y = categories(kind)
+    ours, ref = pair(kind, n_estimators=10, **params)
+    ours.fit(X, y, categorical_feature=[2, 3, 4]), ref.fit(X, y, categorical_feature=[2, 3, 4])
+    assert assert_same_trees(ours, ref, X) > 50
+    used = [ours._model.tree(t)["categories"] for t in range(ours._model.n_trees)]
+    assert sum(c is not None for tree in used for c in tree) > 20
+    new = categories(kind, seed=1)[0]
+    new[:5, 3] = [-5, 1e6, 0.7, 2.5, np.nan]  # negative, unseen, and fractional values
+    for data in [X, new]:
+        assert_same_predictions(ours, ref, data, kind)
 
 
 def test_a_class_without_rows_gets_no_trees():
@@ -285,11 +345,16 @@ def test_bad_input():
         {"importance_type": "cover"},
         {"random_state": 2**40},
         {"early_stopping_round": 5},  # without eval_set
+        {"max_cat_threshold": 0},
+        {"cat_smooth": -1.0},
     ]:
         with pytest.raises(ValueError):
             kanok.LGBMRegressor(**params).fit(X, y)
     with pytest.raises(ValueError, match="infinity"):
         kanok.LGBMRegressor().fit(np.full((3, 1), np.inf), np.arange(3.0))
+    for categorical_feature in [[3], [-1], [0.5], "all"]:
+        with pytest.raises(ValueError, match="categorical_feature"):
+            kanok.LGBMRegressor().fit(X[:, :3], y, categorical_feature=categorical_feature)
     with pytest.raises(ValueError, match="2 classes"):
         kanok.LGBMClassifier().fit(X, np.zeros(len(X)))
     model = kanok.LGBMRegressor(n_estimators=2).fit(X, y)

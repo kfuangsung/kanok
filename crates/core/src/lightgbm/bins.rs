@@ -28,6 +28,11 @@ pub(super) struct Mapper {
     /// The bin of zero, and the bin with the most rows (as LightGBM chooses it).
     pub default_bin: usize,
     pub most_freq_bin: usize,
+    /// For a categorical feature, the category of each bin; bin 0 (category −1) holds missing
+    /// values, negative values and categories too rare for a bin of their own. Empty otherwise.
+    pub categories: Vec<i32>,
+    /// The categorical bins by category, sorted.
+    lookup: Vec<(i32, u32)>,
 }
 
 /// Settings that decide the bins.
@@ -184,7 +189,13 @@ fn zero_as_one_bin(
 impl Mapper {
     /// Finds the bins of a feature from the values of `total` sampled rows that aren't zero
     /// (`values`, NaN included); the others are zero.
-    pub fn find(mut values: Vec<f64>, total: usize, p: &BinParams, filter: i64) -> Self {
+    pub fn find(
+        mut values: Vec<f64>,
+        total: usize,
+        p: &BinParams,
+        filter: i64,
+        categorical: bool,
+    ) -> Self {
         let with_nan = values.len();
         values.retain(|v| !v.is_nan());
         let na = with_nan - values.len();
@@ -221,6 +232,9 @@ impl Mapper {
             counts.push(zero_count);
         }
 
+        if categorical {
+            return Self::categorical(&distinct, &counts, na as i64, total, p, filter);
+        }
         let (max_bin, min_data) = (p.max_bin as i32, p.min_data_in_bin as i32);
         let bounds = match missing {
             Missing::None => zero_as_one_bin(&distinct, &counts, max_bin, total as i64, min_data),
@@ -250,10 +264,100 @@ impl Mapper {
             trivial: num_bin <= 1,
             default_bin: 0,
             most_freq_bin: 0,
+            categories: Vec::new(),
+            lookup: Vec::new(),
         };
         if !mapper.trivial && need_filter(&in_bin, total as i64, filter) {
             mapper.trivial = true;
         }
+        mapper.most_frequent(&in_bin, total);
+        mapper
+    }
+
+    /// The bins of a categorical feature: one per category, the most frequent first, until 99% of
+    /// the rows are in them; missing and negative values, and the rest, share bin 0.
+    fn categorical(
+        distinct: &[f64],
+        counts: &[i32],
+        mut na: i64,
+        total: usize,
+        p: &BinParams,
+        filter: i64,
+    ) -> Self {
+        let (mut cats, mut cat_counts): (Vec<i32>, Vec<i64>) = (Vec::new(), Vec::new());
+        for (&d, &c) in distinct.iter().zip(counts) {
+            let v = d as i32;
+            if v < 0 {
+                na += i64::from(c);
+            } else if cats.last() != Some(&v) {
+                cats.push(v);
+                cat_counts.push(i64::from(c));
+            } else {
+                *cat_counts.last_mut().expect("pushed") += i64::from(c);
+            }
+        }
+        let mut mapper = Self {
+            num_bin: 1,
+            missing: Missing::NaN,
+            bounds: Vec::new(),
+            trivial: true,
+            default_bin: 0,
+            most_freq_bin: 0,
+            categories: vec![-1],
+            lookup: Vec::new(),
+        };
+        let rest = total as i64 - na;
+        if rest <= 0 {
+            return mapper;
+        }
+        // By count, largest first; ties keep the order of the categories.
+        let mut order: Vec<usize> = (0..cats.len()).collect();
+        order.sort_by(|&a, &b| cat_counts[b].cmp(&cat_counts[a]));
+        let cut = ((rest as f32 * 0.99f32) as f64 + 0.5) as i64;
+        let distinct_count = cats.len() + usize::from(na > 0);
+        let max_bin = distinct_count.min(p.max_bin);
+        let mut in_bin = vec![0i64];
+        let mut used = 0;
+        for (i, &k) in order.iter().enumerate() {
+            if !(used < cut || mapper.num_bin < max_bin) {
+                break;
+            }
+            if cat_counts[k] < p.min_data_in_bin as i64 && i > 1 {
+                break;
+            }
+            mapper.categories.push(cats[k]);
+            in_bin.push(cat_counts[k]);
+            used += cat_counts[k];
+            mapper.num_bin += 1;
+        }
+        if mapper.num_bin - 1 == cats.len() && na == 0 {
+            mapper.missing = Missing::None;
+        }
+        in_bin[0] = total as i64 - used;
+        mapper.lookup = (mapper.categories.iter().copied().enumerate())
+            .skip(1)
+            .map(|(b, c)| (c, b as u32))
+            .collect();
+        mapper.lookup.sort_unstable();
+        mapper.trivial = mapper.num_bin <= 1;
+        if !mapper.trivial && in_bin.len() <= 2 {
+            let total = total as i64;
+            let ok = in_bin[..in_bin.len() - 1]
+                .iter()
+                .any(|&c| c >= filter && total - c >= filter);
+            mapper.trivial = !ok;
+        }
+        mapper.most_frequent(&in_bin, total);
+        mapper
+    }
+
+    pub fn is_categorical(&self) -> bool {
+        !self.categories.is_empty()
+    }
+
+    /// Sets the bin of zero and the most frequent bin, as LightGBM chooses them.
+    fn most_frequent(&mut self, in_bin: &[i64], total: usize) {
+        let mapper = self;
         if !mapper.trivial {
             mapper.default_bin = mapper.bin(0.);
             let most = in_bin
@@ -267,11 +371,20 @@ impl Mapper {
                 most
             };
         }
-        mapper
     }
 
     /// The bin of a value.
     pub fn bin(&self, mut v: f64) -> usize {
+        if self.is_categorical() {
+            if v.is_nan() || (v as i32) < 0 {
+                return 0;
+            }
+            let v = v as i32;
+            return self
+                .lookup
+                .binary_search_by_key(&v, |c| c.0)
+                .map_or(0, |i| self.lookup[i].1 as usize);
+        }
         if v.is_nan() {
             if self.missing == Missing::NaN {
                 return self.num_bin - 1;
@@ -323,7 +436,8 @@ pub(super) struct Dataset {
 }
 
 impl Dataset {
-    pub fn new(x: ArrayView2<f32>, p: &BinParams) -> Self {
+    /// Bins `x`, whose features with `categorical` set hold categories.
+    pub fn new(x: ArrayView2<f32>, p: &BinParams, categorical: &[bool]) -> Self {
         let n = x.nrows();
         let sample = Random::new(p.seed).sample(n, n.min(p.sample));
         let filter = ((p.min_data_in_leaf * sample.len()) as f64 / n as f64) as i64;
@@ -336,7 +450,7 @@ impl Dataset {
                     .map(|&i| f64::from(column[i]))
                     .filter(|v| v.abs() > ZERO || v.is_nan())
                     .collect();
-                Mapper::find(values, sample.len(), p, filter)
+                Mapper::find(values, sample.len(), p, filter, categorical[f])
             })
             .collect();
         let real: Vec<usize> = (0..mappers.len())
@@ -440,7 +554,7 @@ mod tests {
             .copied()
             .filter(|v| v.abs() > ZERO || v.is_nan());
         // A split must leave 3 rows on each side.
-        Mapper::find(kept.collect(), values.len(), &params(), 3)
+        Mapper::find(kept.collect(), values.len(), &params(), 3, false)
     }
 
     #[test]

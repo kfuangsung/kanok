@@ -32,6 +32,8 @@ pub(super) struct Inner {
     pub value: f64,
     pub weight: f64,
     pub count: u32,
+    /// For a categorical feature, `left[bin]` says whether the bin goes left.
+    pub left_bins: Vec<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -276,7 +278,12 @@ impl Search<'_> {
                     .map(|&k| {
                         let s = &data.slots[k];
                         let h = &part[s.start - start..s.end - start];
-                        split::numerical(k, h, data.mapper(k), sums, self.p)
+                        let mapper = data.mapper(k);
+                        if mapper.is_categorical() {
+                            split::categorical(k, h, mapper, sums, self.p)
+                        } else {
+                            split::numerical(k, h, mapper, sums, self.p)
+                        }
                     })
                     .collect()
             })
@@ -340,11 +347,20 @@ fn split_leaf(
     let s = leaves[best].best.clone();
     let mapper = data.mapper(s.feature);
     let rows = leaves[best].rows.clone();
+    let mut left_bins = Vec::new();
+    if mapper.is_categorical() {
+        left_bins = vec![false; mapper.num_bin];
+        for &b in &s.cats {
+            left_bins[b as usize] = true;
+        }
+    }
     let side = Side {
         codes: &data.columns[s.feature],
         threshold: s.threshold as usize,
-        nan_bin: (mapper.missing == Missing::NaN).then_some(mapper.num_bin - 1),
+        nan_bin: (mapper.missing == Missing::NaN && !mapper.is_categorical())
+            .then_some(mapper.num_bin - 1),
         default_left: s.default_left,
+        left_bins: &left_bins,
     };
     let n_left = partition(
         &side,
@@ -370,7 +386,11 @@ fn split_leaf(
         feature: data.real[s.feature],
         inner: s.feature,
         threshold_bin: s.threshold,
-        threshold: mapper.bounds[s.threshold as usize],
+        threshold: mapper
+            .bounds
+            .get(s.threshold as usize)
+            .copied()
+            .unwrap_or(0.),
         default_left: s.default_left,
         missing: mapper.missing,
         gain: (s.gain + p.min_split_gain) as f32,
@@ -379,6 +399,7 @@ fn split_leaf(
         value: leaf.value,
         weight: s.left.h + s.right.h,
         count: left_count + right_count,
+        left_bins: left_bins.clone(),
     });
     let depth = leaf.depth + 1;
     let finite = |v: f64| if v.is_nan() { 0. } else { v };
@@ -425,6 +446,8 @@ pub(super) struct Side<'a> {
     /// The bin of missing values, if the feature has one.
     pub nan_bin: Option<usize>,
     pub default_left: bool,
+    /// For a categorical feature, whether each bin goes left.
+    pub left_bins: &'a [bool],
 }
 
 impl Side<'_> {
@@ -437,6 +460,12 @@ impl Side<'_> {
 
     fn each_code<C: Code>(&self, codes: &[C], rows: &[u32], mut f: impl FnMut(usize, bool)) {
         let nan = self.nan_bin.unwrap_or(usize::MAX);
+        if !self.left_bins.is_empty() {
+            for (i, &row) in rows.iter().enumerate() {
+                f(i, self.left_bins[codes[row as usize].index()]);
+            }
+            return;
+        }
         for (i, &row) in rows.iter().enumerate() {
             let bin = codes[row as usize].index();
             let left = if bin == nan {

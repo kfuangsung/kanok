@@ -37,6 +37,17 @@ def _lgbm_seed(random_state) -> int | None:
     raise ValueError(f"random_state must be None, an int or a NumPy RNG, got {random_state!r}")
 
 
+def _categorical(categorical_feature, n_features: int) -> list[int]:
+    """Column indices of the categorical features; ``"auto"`` means none for an array."""
+    if categorical_feature is None or (isinstance(categorical_feature, str) and categorical_feature == "auto"):
+        return []
+    indices = list(categorical_feature)
+    for i in indices:
+        if not isinstance(i, numbers.Integral) or isinstance(i, bool) or not 0 <= i < n_features:
+            raise ValueError(f"categorical_feature must hold column indices below {n_features}, got {i!r}")
+    return sorted({int(i) for i in indices})
+
+
 class _BaseLGBM(_BaseEstimator):
     _fitted_attr = "_model"
 
@@ -61,6 +72,11 @@ class _BaseLGBM(_BaseEstimator):
         importance_type: str = "split",
         max_bin: int = 255,
         early_stopping_round: int | None = None,
+        max_cat_to_onehot: int = 4,
+        max_cat_threshold: int = 32,
+        cat_smooth: float = 10.0,
+        cat_l2: float = 10.0,
+        min_data_per_group: int = 100,
     ):
         self.boosting_type = boosting_type
         self.num_leaves = num_leaves
@@ -80,6 +96,11 @@ class _BaseLGBM(_BaseEstimator):
         self.importance_type = importance_type
         self.max_bin = max_bin
         self.early_stopping_round = early_stopping_round
+        self.max_cat_to_onehot = max_cat_to_onehot
+        self.max_cat_threshold = max_cat_threshold
+        self.cat_smooth = cat_smooth
+        self.cat_l2 = cat_l2
+        self.min_data_per_group = min_data_per_group
 
     def _params(self) -> dict:
         if self.boosting_type != "gbdt":
@@ -95,6 +116,9 @@ class _BaseLGBM(_BaseEstimator):
             ("min_child_samples", 0),
             ("subsample_freq", 0),
             ("early_stopping_round", 1),
+            ("max_cat_to_onehot", 1),
+            ("max_cat_threshold", 1),
+            ("min_data_per_group", 0),
         ]:
             value = getattr(self, name)
             if not (name == "early_stopping_round" and value is None):
@@ -113,20 +137,24 @@ class _BaseLGBM(_BaseEstimator):
             "colsample_bytree",
             "reg_alpha",
             "reg_lambda",
+            "cat_smooth",
+            "cat_l2",
         ]:
             params[name] = float(getattr(self, name))
         params["random_state"] = _lgbm_seed(self.random_state)
         return params
 
-    def _fit(self, fit, X, y, sample_weight, eval_set, encode) -> None:
+    def _fit(self, fit, X, y, sample_weight, eval_set, categorical_feature, encode) -> None:
         X = _check_X(X, dtype=np.float32)
         sample_weight = _check_sample_weight(sample_weight, X.shape[0])
+        params = self._params()
+        params["categorical_feature"] = _categorical(categorical_feature, X.shape[1])
         if eval_set:
             Xv, yv = eval_set[-1]
             eval_set = _check_X(Xv, X.shape[1], dtype=np.float32), encode(yv)
         else:
             eval_set = None
-        model = fit(X, y, self._params(), sample_weight, eval_set)
+        model = fit(X, y, params, sample_weight, eval_set)
         self._model = model
         self.n_features_in_ = X.shape[1]
         self.evals_result_ = {} if eval_set is None else {"valid_0": {self._metric: list(model.eval_loss)}}
@@ -174,13 +202,20 @@ class LGBMRegressor(_BaseLGBM):
         max_bin: most bins per feature (default 255).
         early_stopping_round: stop after this many rounds without a better loss on ``eval_set``;
             predictions then use the rounds up to the best one.
+        max_cat_to_onehot: a categorical feature with at most this many bins (one per category, plus
+            one for missing and rare values) splits one category from the rest (default 4).
+        max_cat_threshold: most categories sent left by one split (default 32).
+        cat_smooth: added to a category's sum of second derivatives when the categories are ordered,
+            and the fewest rows a category needs to be considered (default 10).
+        cat_l2: L2 penalty added to ``reg_lambda`` for splits of several categories (default 10).
+        min_data_per_group: fewest rows per group of categories added to a split (default 100).
     """
 
     _estimator_type = "regressor"
     _metric = "l2"
     _columns = 1
 
-    def fit(self, X, y, sample_weight=None, eval_set=None):
+    def fit(self, X, y, sample_weight=None, eval_set=None, categorical_feature="auto"):
         """Fits one tree per round.
 
         Args:
@@ -188,6 +223,8 @@ class LGBMRegressor(_BaseLGBM):
             y: targets, ``(n_samples,)``.
             sample_weight: weight of each sample; ``None`` for 1.
             eval_set: a list of ``(X, y)``; the loss on the last one is recorded after each round.
+            categorical_feature: indices of the columns that hold categories (whole numbers; negative
+                values count as missing). ``"auto"`` (default): none.
 
         Returns:
             The estimator itself, with ``n_features_in_``, ``evals_result_`` (the loss per round, with an
@@ -197,7 +234,7 @@ class LGBMRegressor(_BaseLGBM):
         def encode(y):
             return _check_y(y).astype(np.float64)
 
-        self._fit(_kanok.lgbm_regressor_fit, X, encode(y), sample_weight, eval_set, encode)
+        self._fit(_kanok.lgbm_regressor_fit, X, encode(y), sample_weight, eval_set, categorical_feature, encode)
         return self
 
     def predict(self, X) -> np.ndarray:
@@ -220,7 +257,7 @@ class LGBMClassifier(_BaseLGBM):
     _estimator_type = "classifier"
     _multiclass = True
 
-    def fit(self, X, y, sample_weight=None, eval_set=None):
+    def fit(self, X, y, sample_weight=None, eval_set=None, categorical_feature="auto"):
         """Fits one tree per round, or one per class and round.
 
         Args:
@@ -228,6 +265,8 @@ class LGBMClassifier(_BaseLGBM):
             y: class labels, ``(n_samples,)``, of any type NumPy can sort.
             sample_weight: weight of each sample; ``None`` for 1.
             eval_set: a list of ``(X, y)``; the loss on the last one is recorded after each round.
+            categorical_feature: indices of the columns that hold categories (whole numbers; negative
+                values count as missing). ``"auto"`` (default): none.
 
         Returns:
             The estimator itself, with ``classes_``, ``n_features_in_``, ``evals_result_`` (the loss per
@@ -245,7 +284,15 @@ class LGBMClassifier(_BaseLGBM):
 
         self._metric = "binary_logloss" if len(classes) == 2 else "multi_logloss"
         self._columns = 1 if len(classes) == 2 else len(classes)
-        self._fit(_kanok.lgbm_classifier_fit, X, encoded.astype(np.uint32), sample_weight, eval_set, encode)
+        self._fit(
+            _kanok.lgbm_classifier_fit,
+            X,
+            encoded.astype(np.uint32),
+            sample_weight,
+            eval_set,
+            categorical_feature,
+            encode,
+        )
         self.classes_ = classes
         self.n_classes_ = len(classes)
         return self

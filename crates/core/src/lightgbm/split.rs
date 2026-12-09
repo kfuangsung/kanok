@@ -31,6 +31,8 @@ pub(super) struct Split {
     pub right: LeafSums,
     pub left_output: f64,
     pub right_output: f64,
+    /// For a categorical feature, the bins that go left (all others go right).
+    pub cats: Vec<u32>,
 }
 
 impl Split {
@@ -43,6 +45,7 @@ impl Split {
         right: LeafSums { g: 0., h: 0., n: 0 },
         left_output: 0.,
         right_output: 0.,
+        cats: Vec::new(),
     };
 
     /// LightGBM's order: the larger gain, then the smaller feature.
@@ -63,7 +66,10 @@ fn threshold_l1(s: f64, l1: f64) -> f64 {
 
 /// The best value of a leaf.
 pub(super) fn leaf_output(g: f64, h: f64, p: &Params) -> f64 {
-    let (l1, l2) = (p.reg_alpha, p.reg_lambda);
+    output_with(g, h, p.reg_alpha, p.reg_lambda)
+}
+
+fn output_with(g: f64, h: f64, l1: f64, l2: f64) -> f64 {
     if l1 > 0. {
         -threshold_l1(g, l1) / (h + l2)
     } else {
@@ -78,7 +84,10 @@ pub(super) fn root_output(g: f64, h: f64, p: &Params) -> f64 {
 }
 
 fn leaf_gain(g: f64, h: f64, p: &Params) -> f64 {
-    let (l1, l2) = (p.reg_alpha, p.reg_lambda);
+    gain_with(g, h, p.reg_alpha, p.reg_lambda)
+}
+
+fn gain_with(g: f64, h: f64, l1: f64, l2: f64) -> f64 {
     let g = if l1 > 0. { threshold_l1(g, l1) } else { g };
     g * g / (h + l2)
 }
@@ -238,6 +247,7 @@ impl Scan<'_> {
             },
             left_output: leaf_output(f.left_g, f.left_h, self.p),
             right_output: leaf_output(right_g, right_h, self.p),
+            cats: Vec::new(),
         };
     }
 }
@@ -288,4 +298,323 @@ pub(super) fn numerical(
         }
     }
     (out, splittable)
+}
+
+/// The best split of a leaf on a categorical feature, as LightGBM's
+/// `FindBestThresholdCategoricalInner` finds it: one category against the rest for features with
+/// at most `max_cat_to_onehot` bins, otherwise a prefix of the categories sorted by their mean
+/// gradient, from either end. Bin 0 (missing and rare values) always goes right.
+pub(super) fn categorical(
+    feature: usize,
+    hist: &[Sum],
+    mapper: &Mapper,
+    leaf: LeafSums,
+    p: &Params,
+) -> (Split, bool) {
+    let (sum_g, sum_h) = (leaf.g, leaf.h + 2. * EPSILON);
+    let n = i64::from(leaf.n);
+    let cnt_factor = n as f64 / sum_h;
+    let count = |h: f64| round_int(h * cnt_factor);
+    let min_gain_shift = leaf_gain(sum_g, sum_h, p) + p.min_split_gain;
+    let (min_data, min_hess) = (p.min_child_samples as i64, p.min_child_weight);
+    let (l1, mut l2) = (p.reg_alpha, p.reg_lambda);
+    let gains = |lg: f64, lh: f64, rg: f64, rh: f64, l2: f64| {
+        gain_with(lg, lh, l1, l2) + gain_with(rg, rh, l1, l2)
+    };
+    let num_bin = mapper.num_bin;
+    let mut splittable = false;
+    // The best gain, the left side's sums and how it is chosen.
+    let mut best_gain = f64::NEG_INFINITY;
+    let (mut best_g, mut best_h, mut best_n) = (0., 0., 0);
+    let mut cats = Vec::new();
+    if num_bin <= p.max_cat_to_onehot {
+        for (t, &[g, h]) in hist.iter().enumerate().take(num_bin).skip(1) {
+            let cnt = count(h);
+            if cnt < min_data || h < min_hess {
+                continue;
+            }
+            let other_n = n - cnt;
+            if other_n < min_data {
+                continue;
+            }
+            let other_h = sum_h - h - EPSILON;
+            if other_h < min_hess {
+                continue;
+            }
+            let gain = gains(sum_g - g, other_h, g, h + EPSILON, l2);
+            if gain <= min_gain_shift {
+                continue;
+            }
+            splittable = true;
+            if gain > best_gain {
+                (best_gain, best_g, best_h, best_n) = (gain, g, h + EPSILON, cnt);
+                cats = vec![t as u32];
+            }
+        }
+    } else {
+        let mut sorted: Vec<usize> = (1..num_bin)
+            .filter(|&t| count(hist[t][1]) as f64 >= p.cat_smooth)
+            .collect();
+        let used = sorted.len();
+        l2 += p.cat_l2;
+        let ctr = |t: usize| hist[t][0] / (hist[t][1] + p.cat_smooth);
+        stable_sort(&mut sorted, |a, b| ctr(a) < ctr(b));
+        let max_num_cat = p.max_cat_threshold.min(used.div_ceil(2));
+        let mut best: Option<(bool, usize)> = None;
+        for forward in [true, false] {
+            let (mut left_g, mut left_h, mut left_n) = (0., EPSILON, 0);
+            let mut group = 0;
+            for i in 0..used.min(max_num_cat) {
+                let t = if forward {
+                    sorted[i]
+                } else {
+                    sorted[used - 1 - i]
+                };
+                let [g, h] = hist[t];
+                let cnt = count(h);
+                left_g += g;
+                left_h += h;
+                left_n += cnt;
+                group += cnt;
+                if left_n < min_data || left_h < min_hess {
+                    continue;
+                }
+                let right_n = n - left_n;
+                if right_n < min_data || right_n < p.min_data_per_group as i64 {
+                    break;
+                }
+                let right_h = sum_h - left_h;
+                if right_h < min_hess {
+                    break;
+                }
+                if group < p.min_data_per_group as i64 {
+                    continue;
+                }
+                group = 0;
+                let gain = gains(left_g, left_h, sum_g - left_g, right_h, l2);
+                if gain <= min_gain_shift {
+                    continue;
+                }
+                splittable = true;
+                if gain > best_gain {
+                    (best_gain, best_g, best_h, best_n) = (gain, left_g, left_h, left_n);
+                    best = Some((forward, i));
+                }
+            }
+        }
+        if let Some((forward, last)) = best {
+            cats = (0..=last)
+                .map(|i| {
+                    (if forward {
+                        sorted[i]
+                    } else {
+                        sorted[used - 1 - i]
+                    }) as u32
+                })
+                .collect();
+        }
+    }
+    let mut out = Split {
+        feature,
+        default_left: false,
+        ..Split::NONE
+    };
+    if splittable {
+        let (right_g, right_h) = (sum_g - best_g, sum_h - best_h);
+        out = Split {
+            gain: best_gain - min_gain_shift,
+            feature,
+            threshold: 0,
+            default_left: false,
+            left: LeafSums {
+                g: best_g,
+                h: best_h - EPSILON,
+                n: best_n as u32,
+            },
+            right: LeafSums {
+                g: right_g,
+                h: right_h - EPSILON,
+                n: (n - best_n) as u32,
+            },
+            left_output: output_with(best_g, best_h, l1, l2),
+            right_output: output_with(right_g, right_h, l1, l2),
+            cats,
+        };
+    }
+    (out, splittable)
+}
+
+/// `std::stable_sort` as libstdc++ does it (merge sort with a buffer: runs of 7 sorted by
+/// insertion, merged in pairs, and the two halves merged last). With a strict order any stable sort
+/// gives the same result; this one also gives LightGBM's where `less` isn't one (NaN keys).
+fn stable_sort(v: &mut [usize], less: impl Fn(usize, usize) -> bool) {
+    let len = v.len();
+    if len == 0 {
+        return;
+    }
+    let half = len.div_ceil(2);
+    let mut buffer = vec![0; half];
+    let (first, second) = v.split_at_mut(half);
+    merge_sort_with_buffer(first, &mut buffer, &less);
+    merge_sort_with_buffer(second, &mut buffer, &less);
+    let (len1, len2) = (half, len - half);
+    if len1 <= len2 {
+        // Forward: the first half goes to the buffer.
+        buffer[..len1].copy_from_slice(&v[..len1]);
+        let (mut i, mut j, mut out) = (0, len1, 0);
+        while i < len1 && j < len {
+            if less(v[j], buffer[i]) {
+                v[out] = v[j];
+                j += 1;
+            } else {
+                v[out] = buffer[i];
+                i += 1;
+            }
+            out += 1;
+        }
+        v[out..out + len1 - i].copy_from_slice(&buffer[i..len1]);
+    } else {
+        // Backward: the second half goes to the buffer.
+        buffer[..len2].copy_from_slice(&v[len1..]);
+        if len2 == 0 {
+            return;
+        }
+        let (mut last1, mut last2, mut result) = (len1 - 1, len2 - 1, len);
+        loop {
+            result -= 1;
+            if less(buffer[last2], v[last1]) {
+                v[result] = v[last1];
+                if last1 == 0 {
+                    v[result - last2 - 1..result].copy_from_slice(&buffer[..=last2]);
+                    return;
+                }
+                last1 -= 1;
+            } else {
+                v[result] = buffer[last2];
+                if last2 == 0 {
+                    return;
+                }
+                last2 -= 1;
+            }
+        }
+    }
+}
+
+fn merge_sort_with_buffer(
+    v: &mut [usize],
+    buffer: &mut [usize],
+    less: &impl Fn(usize, usize) -> bool,
+) {
+    const CHUNK: usize = 7;
+    let len = v.len();
+    for chunk in v.chunks_mut(CHUNK) {
+        insertion_sort(chunk, less);
+    }
+    let buffer = &mut buffer[..len];
+    let mut step = CHUNK;
+    while step < len {
+        merge_loop(v, buffer, step, less);
+        step *= 2;
+        merge_loop(buffer, v, step, less);
+        step *= 2;
+    }
+}
+
+fn insertion_sort(v: &mut [usize], less: &impl Fn(usize, usize) -> bool) {
+    for i in 1..v.len() {
+        let value = v[i];
+        if less(value, v[0]) {
+            v.copy_within(0..i, 1);
+            v[0] = value;
+        } else {
+            let mut j = i;
+            while less(value, v[j - 1]) {
+                v[j] = v[j - 1];
+                j -= 1;
+            }
+            v[j] = value;
+        }
+    }
+}
+
+/// Merges runs of `step` from `from` into `to`.
+fn merge_loop(from: &[usize], to: &mut [usize], step: usize, less: &impl Fn(usize, usize) -> bool) {
+    let mut at = 0;
+    while from.len() - at >= 2 * step {
+        merge(
+            &from[at..at + step],
+            &from[at + step..at + 2 * step],
+            &mut to[at..],
+            less,
+        );
+        at += 2 * step;
+    }
+    let mid = (from.len() - at).min(step);
+    merge(&from[at..at + mid], &from[at + mid..], &mut to[at..], less);
+}
+
+fn merge(a: &[usize], b: &[usize], to: &mut [usize], less: &impl Fn(usize, usize) -> bool) {
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if less(b[j], a[i]) {
+            to[i + j] = b[j];
+            j += 1;
+        } else {
+            to[i + j] = a[i];
+            i += 1;
+        }
+    }
+    // One side is used up: the rest of the other follows.
+    to[i + j..j + a.len()].copy_from_slice(&a[i..]);
+    to[a.len() + j..a.len() + b.len()].copy_from_slice(&b[j..]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_sort_is_a_stable_sort() {
+        let mut x = 7u64;
+        for len in 0..200 {
+            let keys: Vec<u64> = (0..len)
+                .map(|_| {
+                    x = x
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (x >> 33) % 13
+                })
+                .collect();
+            let mut ours: Vec<usize> = (0..len).collect();
+            stable_sort(&mut ours, |a, b| keys[a] < keys[b]);
+            let mut std: Vec<usize> = (0..len).collect();
+            std.sort_by_key(|&i| keys[i]);
+            assert_eq!(ours, std, "{len}");
+        }
+    }
+
+    #[test]
+    fn stable_sort_takes_nan_keys() {
+        let keys = [
+            3.,
+            f64::NAN,
+            1.,
+            2.,
+            f64::NAN,
+            0.,
+            5.,
+            4.,
+            1.,
+            f64::NAN,
+            2.,
+            0.,
+            7.,
+            6.,
+            1.,
+        ];
+        let mut v: Vec<usize> = (0..keys.len()).collect();
+        stable_sort(&mut v, |a, b| keys[a] < keys[b]);
+        v.sort_unstable();
+        assert_eq!(v, (0..keys.len()).collect::<Vec<_>>());
+    }
 }
