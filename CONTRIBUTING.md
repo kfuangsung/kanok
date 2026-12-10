@@ -80,6 +80,7 @@ Each algorithm has three layers:
 
 - Branch from `main` and keep each pull request focused on one change.
 - Describe what changed and why. For speed work, include benchmark numbers from before and after.
+- If users would notice the change, add a line under "Unreleased" in [CHANGELOG.md](CHANGELOG.md).
 - Every CI job must pass before a merge.
 - By contributing, you agree that your work is licensed under kanok's dual MIT OR Apache-2.0
   license.
