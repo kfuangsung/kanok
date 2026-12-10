@@ -1,6 +1,6 @@
 [package]
 name = "kanok-core"
-description = "Retrieval and classic ML algorithms (BM25, cosine top-k, HNSW, linear models, decision trees, random forests, gradient boosting, XGBoost, SVM, Gaussian processes, Bayesian optimization, k-means, PCA), written from scratch in Rust"
+description = "Retrieval and classic ML algorithms (BM25, cosine top-k, HNSW, linear models, decision trees, random forests, gradient boosting, XGBoost, LightGBM, SVM, Gaussian processes, Bayesian optimization, k-means, PCA), written from scratch in Rust"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

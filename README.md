@@ -23,7 +23,7 @@
 |---|---|---|---|
 | 🔎 | **Retrieval** | BM25 keyword search, exact cosine top-k, HNSW approximate nearest neighbors | ✅ |
 | 📈 | **Linear models** | least squares, Ridge, Lasso, logistic regression | ✅ |
-| 🌳 | **Trees** | decision trees, random forests, gradient boosting, XGBoost's histogram algorithm | ✅ |
+| 🌳 | **Trees** | decision trees, random forests, gradient boosting, XGBoost's histogram algorithm, LightGBM's leaf-wise boosting | ✅ |
 | 🧭 | **Support vector machines** | `SVC`, `SVR` (linear, RBF, polynomial, sigmoid kernels) | ✅ |
 | 🎯 | **Gaussian processes** | GP regression, Bayesian optimization | ✅ |
 | 🧩 | **Unsupervised** | k-means, PCA, random projections | ✅ |
@@ -51,6 +51,8 @@ On 16 threads, one machine, speed-up over the library named. 🟢 faster · ⚪ 
 | 🌳 | GradientBoostingClassifier fit | scikit-learn | 🟢 5.8x |
 | 🌳 | XGBRegressor fit, 750,000 x 20 | xgboost, its best thread count | 🟢 1.8x |
 | 🌳 | XGBClassifier fit, 5 classes | xgboost, its best thread count | 🟢 1.3x |
+| 🌳 | LGBMClassifier fit, 5 classes | lightgbm, its best thread count | 🟢 1.3x |
+| 🌳 | LGBMRegressor fit, 750,000 x 20 | lightgbm, its best thread count | 🔴 0.8x |
 | 🧭 | SVC RBF fit, 20,000 rows | scikit-learn (single-threaded) | 🟢 1.8x (🔴 0.6x on 1 thread) |
 | 🎯 | GP fit, 2,000 rows | scikit-learn | 🟢 14x |
 | 🗺️ | t-SNE fit, 10,000 rows of MNIST | scikit-learn | 🟢 4.5x |
@@ -185,6 +187,24 @@ xgb.predict_proba(X_test)
 
 Not included: ranking, `dart` and `gblinear`, categorical features, sparse input, custom
 objectives, `grow_policy="lossguide"`, and reading or writing XGBoost's model files.
+
+`LGBMRegressor` and `LGBMClassifier` are LightGBM's CPU `gbdt` with its parameter names and
+defaults: trees grown leaf by leaf up to `num_leaves`, on bins found from the same sample of rows,
+with bags, features and GOSS samples drawn by LightGBM's own random numbers. They grow the same
+trees as lightgbm on one thread. Columns named in `categorical_feature` hold categories.
+
+```python
+from kanok import LGBMClassifier
+
+lgbm = LGBMClassifier(n_estimators=500, num_leaves=31, early_stopping_round=20)
+lgbm.fit(X, labels, eval_set=[(X_val, labels_val)], categorical_feature=[3, 7])
+lgbm.best_iteration_, lgbm.evals_result_, lgbm.feature_importances_   # importances by split count
+lgbm.predict_proba(X_test)
+```
+
+GOSS is `data_sample_strategy="goss"` (or `boosting_type="goss"`). Not included: `dart` and `rf`,
+EFB (feature bundling, which changes speed but not the trees), ranking, custom objectives, linear
+trees, monotone constraints, sparse input, and LightGBM's model files.
 
 <a id="support-vector-machines"></a>
 
@@ -361,6 +381,13 @@ let y_hat = xgb.predict(x32_test.view())?;               // (n, 1); NaN in x32 =
 let clf = XgbClassifier::new().early_stopping_rounds(Some(20))
     .fit_with(x32.view(), classes.view(), None, Some((x32_val.view(), classes_val.view())))?;
 
+use kanok_core::lightgbm::{LgbmClassifier, LgbmRegressor, Sampling};
+
+let lgbm = LgbmRegressor::new().num_leaves(63).categorical_feature(vec![3])
+    .fit(x32.view(), y.view())?;                         // lgbm.predict(..) is (n, 1)
+let goss = LgbmClassifier::new().data_sample_strategy(Sampling::Goss)
+    .fit(x32.view(), classes.view())?;                   // predict gives (n, K) probabilities
+
 use kanok_core::cluster::KMeans;
 use kanok_core::decomposition::{NComponents, Pca};
 
@@ -408,6 +435,7 @@ let (mean, std) = gp.predict_std(x_test.view(), true)?;
 | Random forests | scikit-learn | without bootstrap or feature sampling: equal to 1e-12; otherwise held-out score within 0.02 (mean of 3 seeds), importances within 0.02 |
 | Gradient boosting | scikit-learn (regression, binary and 3-class) | predictions, probabilities, `decision_function` and `train_score_` within 1e-8 (observed ~1e-14) |
 | XGBRegressor, XGBClassifier | xgboost 3.4, `tree_method="hist"` (regression, binary and 3-class; with NaN, weights, each regularizer, `max_bin`) | features with at most `max_bin` distinct values: node by node, the same features and thresholds, the same default directions where rows are missing, gains and covers within 1e-4 (relative), leaf values within 1e-3 (relative); predictions within 1e-4 (relative) and probabilities within 1e-5; early stopping at the same round. Other data: held-out score, mean of 3 seeds, no worse beyond 0.01 (also with row and feature sampling). The same model on 1 and 7 threads |
+| LGBMRegressor, LGBMClassifier | lightgbm 4.7, `n_jobs=1` (regression, binary, 3 and 4 classes; with NaN, weights, each regularizer, `max_bin`, `max_depth`, bagging, `colsample_bytree`, `subsample_for_bin`, categorical features, GOSS, early stopping) | node by node: the same features, thresholds or category sets, row counts and default directions where rows are missing; gains within 1e-4 (relative), leaf values within 1e-6; predictions within 1e-9 (relative); early stopping at the same round with the same losses. The same model on 1 and 7 threads |
 | SVC, SVR | the optimality conditions in float64, at `tol=1e-9` | feasible; KKT violation below 2e-9 (SVR residuals within 5e-9); relative duality gap below 1e-8 (not for sigmoid, which isn't positive semidefinite); SVC's dual objective at least as good as scikit-learn's |
 | SVC, SVR | scikit-learn (4 kernels, weights; SVC: 2 and 3 classes) | decision values and predictions within 1e-4 (1e-3 linear); libsvm's `float32` kernel limits the comparison |
 | GaussianProcessRegressor, given hyperparameters | scikit-learn (4 kernels, with/without per-feature length scales, noise, `normalize_y`) | mean within 1e-8 and variances within 1e-9 (relative to the scale of `y`); likelihood within 1e-8, its gradient within 1e-7 (relative) or 1e-6 (absolute); gradients also against central differences |
@@ -436,6 +464,11 @@ XGBoost's trees match kanok's only where both cut features into the same bins. W
 quantiles, so the trees differ and the held-out scores are compared. Row and feature sampling
 draw differently. When a node has no missing values, XGBoost's default direction there is decided
 by rounding, so it is compared only where rows are missing.
+
+LightGBM's trees match kanok's on any data, as long as lightgbm runs on one thread: with more, it
+adds up histograms and draws GOSS samples per block of rows, which depends on its thread count.
+kanok sums as lightgbm does on one thread, whatever its own thread count. As with XGBoost, where a
+node has no missing values, LightGBM's default direction is decided by rounding.
 
 <a id="benchmarks"></a>
 
@@ -517,6 +550,38 @@ time over kanok's. In brackets: R² for regression, accuracy for classification 
 | Binary predict, 75,000 x 500 | 23.7 ms | 🟢 10.6 ms (2.2x) | 116 ms | 🟢 56 ms (2.1x) |
 | 5 classes fit, 75,000 x 20 (0.8377 vs 0.8355) | 873 ms | 🟢 677 ms (1.3x) | 2,917 ms | 🟢 1,825 ms (1.6x) |
 | 5 classes predict, 75,000 x 20 | 53 ms | 🟢 27 ms (2.0x) | 293 ms | 🟢 176 ms (1.7x) |
+
+</details>
+
+<details>
+<summary><b>🌿 LightGBM</b></summary>
+
+**LGBMRegressor and LGBMClassifier** against lightgbm 4.7.0 (`boosting_type="gbdt"`), both at their
+defaults (100 rounds, 31 leaves, 255 bins). Same data, runs and thread settings as XGBoost above:
+"all threads" is kanok on 16 threads against lightgbm's best of 16, 10 and 6; "1 thread" sets
+`RAYON_NUM_THREADS=1` and `n_jobs=1`. The speed-up is lightgbm's time over kanok's. Both grow the
+same trees, so the held-out score (in brackets: R² or accuracy) is the same.
+
+| Task | lightgbm, all threads | kanok, all threads | lightgbm, 1 thread | kanok, 1 thread |
+|---|---|---|---|---|
+| Regression fit, 15,000 x 20 (0.9477, both) | 67 ms | 🔴 99 ms (0.7x) | 193 ms | ⚪ 200 ms (1.0x) |
+| Regression predict, 15,000 x 20 | 8.6 ms | 🟢 5.8 ms (1.5x) | 64 ms | ⚪ 63 ms (1.0x) |
+| Binary fit, 15,000 x 20 (0.9340, both) | 74 ms | 🔴 100 ms (0.7x) | 216 ms | ⚪ 203 ms (1.1x) |
+| Binary predict, 15,000 x 20 | 9.3 ms | 🟢 5.8 ms (1.6x) | 62 ms | ⚪ 63 ms (1.0x) |
+| Regression fit, 75,000 x 50 (0.9539, both) | 359 ms | ⚪ 335 ms (1.1x) | 1,457 ms | 🟢 1,192 ms (1.2x) |
+| Regression predict, 75,000 x 50 | 48 ms | 🟢 28 ms (1.7x) | 330 ms | ⚪ 329 ms (1.0x) |
+| Binary fit, 75,000 x 50 (0.9352, both) | 401 ms | ⚪ 343 ms (1.2x) | 1,611 ms | 🟢 1,238 ms (1.3x) |
+| Binary predict, 75,000 x 50 | 54 ms | 🟢 31 ms (1.7x) | 354 ms | ⚪ 365 ms (1.0x) |
+| Regression fit, 750,000 x 20 (0.9557, both) | 967 ms | 🔴 1,175 ms (0.8x) | 5,557 ms | ⚪ 4,990 ms (1.1x) |
+| Regression predict, 750,000 x 20 | 366 ms | 🟢 267 ms (1.4x) | 3,463 ms | ⚪ 3,563 ms (1.0x) |
+| Binary fit, 750,000 x 20 (0.9300, both) | 1,056 ms | ⚪ 1,140 ms (0.9x) | 6,096 ms | 🟢 5,011 ms (1.2x) |
+| Binary predict, 750,000 x 20 | 371 ms | 🟢 277 ms (1.3x) | 3,173 ms | ⚪ 3,549 ms (0.9x) |
+| Regression fit, 75,000 x 500 (0.9537, both) | 2,746 ms | 🟢 2,030 ms (1.4x) | 16.3 s | ⚪ 13.8 s (1.2x) |
+| Regression predict, 75,000 x 500 | 51 ms | 🟢 30 ms (1.7x) | 371 ms | ⚪ 344 ms (1.1x) |
+| Binary fit, 75,000 x 500 (0.9358, both) | 3,121 ms | 🟢 2,091 ms (1.5x) | 16.2 s | ⚪ 14.2 s (1.1x) |
+| Binary predict, 75,000 x 500 | 56 ms | 🟢 40 ms (1.4x) | 405 ms | ⚪ 429 ms (0.9x) |
+| 5 classes fit, 75,000 x 20 (0.8230, both) | 601 ms | 🟢 452 ms (1.3x) | 2,436 ms | ⚪ 2,407 ms (1.0x) |
+| 5 classes predict, 75,000 x 20 | 168 ms | 🟢 104 ms (1.6x) | 1,507 ms | ⚪ 1,345 ms (1.1x) |
 
 </details>
 
@@ -762,6 +827,12 @@ Notes:
   data, and varied most with 16: its median fit was up to 7x its best there. The closest rows are the
   smallest data and 5 classes on all threads (1.3x to 1.4x). Held-out scores differ by up to 0.003
   because XGBoost's bins come from an approximate sketch.
+- **LightGBM** grows the same trees in both libraries too. On one thread kanok fits 1.0x to 1.3x as
+  fast and predicts at the same speed. On all threads it fits wide data and several classes faster
+  (it grows a round's trees for each class side by side), and predicts 1.3x to 1.7x faster. It is
+  slower on small data (15,000 rows: each split is tens of microseconds of work, and kanok's
+  threads wake up for each, where lightgbm's OpenMP threads wait spinning) and on 750,000 rows,
+  where gathering gradients and moving rows to the children are limited by memory.
 - **KMeans** times include k-means++ seeding; the inertia ratio is kanok's over scikit-learn's
   (below 1 means kanok found a slightly better local minimum from its different random start).
   With k=100, seeding plus one iteration is about a quarter of kanok's time; the rest is Lloyd
