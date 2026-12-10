@@ -10,7 +10,8 @@ Retrieval and classic ML algorithms, written from scratch in 🦀 Rust:
 - 📈 **Linear models** with scikit-learn's objectives: least squares, Ridge, Lasso, logistic
   regression (faer for the linear algebra)
 - 🌳 **Trees**, scikit-learn's algorithms: CART decision trees, random forests, gradient boosting
-  (rayon-parallel); and XGBoost's histogram algorithm, with the same trees, faster than xgboost
+  (rayon-parallel); XGBoost's histogram algorithm, with the same trees, faster than xgboost; and
+  LightGBM's leaf-wise boosting, with the same trees as lightgbm, categorical features and GOSS
 - 🧭 **Support vector machines:** classification and regression
 - 🎯 **Gaussian process regression** and **Bayesian optimization**
 - 🧩 **Unsupervised:** k-means, PCA, random projections
@@ -44,6 +45,10 @@ let y_hat = gb.predict(x32_test.view())?;
 use kanok_core::xgboost::XgbRegressor;
 let xgb = XgbRegressor::new().max_depth(6).fit(x32.view(), y.view())?;  // NaN = missing
 let y_hat = xgb.predict(x32_test.view())?;   // (n, 1)
+
+use kanok_core::lightgbm::LgbmRegressor;
+let lgbm = LgbmRegressor::new().num_leaves(31).categorical_feature(vec![3])
+    .fit(x32.view(), y.view())?;                 // grown leaf by leaf, as LightGBM does
 
 use kanok_core::manifold::Umap;
 let map = Umap::new().fit(x.view())?.embedding;   // (n, 2)
