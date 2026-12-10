@@ -920,6 +920,10 @@ Layout: `crates/core` is the pure-Rust library (`kanok-core`), `crates/python` t
 their own, as they need CUDA headers to build; see
 [`crates/gpu/README.md`](https://github.com/kfuangsung/kanok/blob/main/crates/gpu/README.md).
 
+See [CONTRIBUTING.md](https://github.com/kfuangsung/kanok/blob/main/CONTRIBUTING.md) for the checks
+CI runs and what a change needs, and
+[SECURITY.md](https://github.com/kfuangsung/kanok/blob/main/SECURITY.md) to report a vulnerability.
+
 <a id="license"></a>
 
 ## 📄 License
