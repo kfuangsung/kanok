@@ -108,6 +108,8 @@ statistically, not draw by draw.
 - Every change goes through a PR. Before merging, read every job's own conclusion
   (`gh run view <id> --json headSha,jobs`) and compare `headSha` with `HEAD`: "CI OK" has reported
   success with a macOS job that never got a runner. `docs.yml` is not part of "CI OK".
+- A user-visible change adds a line under "Unreleased" in `CHANGELOG.md`; a release turns that
+  heading into the version and date, and adds the compare link at the bottom.
 - A release bumps the version in the root `Cargo.toml`, `crates/gpu/Cargo.toml` and
   `crates/gpu-python/Cargo.toml`, the `kanok-core` dependency in `crates/python`, `crates/gpu` and
   `crates/gpu-python`, the `kanok>=` range in `crates/gpu-python/pyproject.toml`, and both `Cargo.lock`
