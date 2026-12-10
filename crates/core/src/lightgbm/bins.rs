@@ -8,7 +8,7 @@ use rayon::prelude::*;
 
 use super::Missing;
 use super::random::Random;
-use crate::xgboost::bins::{Code, Codes, Group};
+use crate::xgboost::bins::{Code, Codes};
 
 /// LightGBM's `kZeroThreshold`: smaller magnitudes count as zero when the bins are found.
 pub(super) const ZERO: f64 = 1e-35f32 as f64;
@@ -419,9 +419,6 @@ fn need_filter(in_bin: &[i64], total: i64, filter: i64) -> bool {
     true
 }
 
-/// Features whose codes are stored next to each other.
-const GROUP: usize = 8;
-
 /// The training rows in bins. Features that no split could use are left out; the others are
 /// "inner" features, numbered in order.
 pub(super) struct Dataset {
@@ -430,8 +427,7 @@ pub(super) struct Dataset {
     pub real: Vec<usize>,
     /// Histogram slots of each inner feature (one per bin).
     pub slots: Vec<Range<usize>>,
-    pub groups: Vec<Group>,
-    /// The codes of each inner feature on its own, for moving rows to the children.
+    /// The codes of each inner feature.
     pub columns: Vec<Codes>,
 }
 
@@ -462,34 +458,32 @@ impl Dataset {
             slots.push(end..end + mappers[f].num_bin);
             end += mappers[f].num_bin;
         }
-        let groups: Vec<Group> = (0..real.len())
-            .step_by(GROUP)
-            .map(|first| {
-                let features = first..(first + GROUP).min(real.len());
-                let narrow = features.clone().all(|k| slots[k].len() <= 256);
-                let codes = if narrow {
-                    Codes::Narrow(encode(x, &mappers, &real[features.clone()]))
+        let columns = real
+            .par_iter()
+            .map(|&f| {
+                let column = x.column(f);
+                let mapper = &mappers[f];
+                if mapper.num_bin <= 256 {
+                    Codes::Narrow(
+                        column
+                            .iter()
+                            .map(|&v| u8::from_bin(mapper.bin(f64::from(v))))
+                            .collect(),
+                    )
                 } else {
-                    Codes::Wide(encode(x, &mappers, &real[features.clone()]))
-                };
-                let start = slots[first].start;
-                Group {
-                    slots: start..slots[features.end - 1].end,
-                    offsets: features.clone().map(|k| slots[k].start - start).collect(),
-                    features,
-                    codes,
+                    Codes::Wide(
+                        column
+                            .iter()
+                            .map(|&v| u16::from_bin(mapper.bin(f64::from(v))))
+                            .collect(),
+                    )
                 }
             })
-            .collect();
-        let columns = groups
-            .par_iter()
-            .flat_map_iter(|g| g.codes.columns(g.features.len()))
             .collect();
         Self {
             mappers,
             real,
             slots,
-            groups,
             columns,
         }
     }
@@ -513,25 +507,6 @@ impl Dataset {
             Codes::Wide(c) => c[row].index(),
         }
     }
-}
-
-/// `rows × features` codes, row by row.
-fn encode<C: Code>(x: ArrayView2<f32>, mappers: &[Mapper], features: &[usize]) -> Vec<C> {
-    const ROWS: usize = 1024;
-    let width = features.len();
-    let mut codes = vec![C::from_bin(0); x.nrows() * width];
-    codes
-        .par_chunks_mut(ROWS * width)
-        .enumerate()
-        .for_each(|(chunk, codes)| {
-            for (i, codes) in codes.chunks_exact_mut(width).enumerate() {
-                let row = x.row(chunk * ROWS + i);
-                for (&f, code) in features.iter().zip(codes) {
-                    *code = C::from_bin(mappers[f].bin(f64::from(row[f])));
-                }
-            }
-        });
-    codes
 }
 
 #[cfg(test)]

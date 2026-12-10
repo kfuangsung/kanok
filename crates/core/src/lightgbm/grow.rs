@@ -10,7 +10,7 @@ use super::Params;
 use super::bins::{Dataset, Mapper};
 use super::split::{self, LeafSums, Split};
 use crate::xgboost::bins::{Code, Codes};
-use crate::xgboost::histogram::{self, NodeRows, Sum};
+use crate::xgboost::histogram::{self, Sum};
 use crate::xgboost::objective::GradPair;
 
 /// Rows summed or moved together.
@@ -59,6 +59,8 @@ pub(super) struct Workspace {
     rows: Vec<u32>,
     moved: Vec<u32>,
     spare: Vec<Vec<Sum>>,
+    /// The gradients of a leaf's rows, in order.
+    ordered: Vec<GradPair>,
 }
 
 /// One leaf while the tree grows.
@@ -72,6 +74,9 @@ struct State {
     splittable: Vec<bool>,
 }
 
+/// A grown tree and the rows of each leaf.
+pub(super) type Result<'w> = (Grown, Vec<&'w [u32]>);
+
 /// Grows a tree on the rows `bag` (all of them if `None`), with one gradient pair per row of the
 /// data and the inner features `used`. Returns the tree and the rows of each leaf, in order.
 pub(super) fn grow<'w>(
@@ -81,7 +86,7 @@ pub(super) fn grow<'w>(
     used: &[bool],
     p: &Params,
     work: &'w mut Workspace,
-) -> (Grown, Vec<&'w [u32]>) {
+) -> Result<'w> {
     work.rows.clear();
     match bag {
         Some(bag) => work.rows.extend_from_slice(bag),
@@ -196,9 +201,11 @@ impl Search<'_> {
             let mut hist = take(&mut work.spare, slots);
             let state = &leaves[left];
             let rows = &work.rows[state.rows.clone()];
-            let (best, ok) = self.leaf(rows, state.sums, &look, &mut hist, None);
+            let ordered = &mut work.ordered;
+            let (found, _) = self.search(rows, state.sums, &mut hist, None, &look, ordered);
             let state = &mut leaves[left];
-            (state.best, state.splittable, state.hist) = (best, ok, Some(hist));
+            (state.best, state.splittable) = found;
+            state.hist = Some(hist);
             return;
         };
         let (small, large) = if n_left < n_right {
@@ -207,97 +214,137 @@ impl Search<'_> {
             (right, left)
         };
         // The parent's histogram is under `left`; it becomes the larger child's.
-        let parent = leaves[left]
+        let mut large_hist = leaves[left]
             .hist
             .take()
             .expect("a split leaf has its histogram");
         let mut small_hist = take(&mut work.spare, slots);
-        let state = &leaves[small];
-        let rows = &work.rows[state.rows.clone()];
-        let (best, ok) = self.leaf(rows, state.sums, &look, &mut small_hist, None);
-        let state = &mut leaves[small];
-        (state.best, state.splittable) = (best, ok);
-        let mut large_hist = parent;
-        let sums = leaves[large].sums;
-        let (best, ok) = self.leaf(&[], sums, &look, &mut large_hist, Some(&small_hist));
-        let state = &mut leaves[large];
-        (state.best, state.splittable) = (best, ok);
+        let rows = &work.rows[leaves[small].rows.clone()];
+        let large_sums = leaves[large].sums;
+        let (found, other) = self.search(
+            rows,
+            leaves[small].sums,
+            &mut small_hist,
+            Some((large_sums, &mut large_hist)),
+            &look,
+            &mut work.ordered,
+        );
+        (leaves[small].best, leaves[small].splittable) = found;
+        (leaves[large].best, leaves[large].splittable) = other.expect("asked for");
         leaves[small].hist = Some(small_hist);
         leaves[large].hist = Some(large_hist);
     }
+}
 
-    /// Fills the histogram of the leaf with `rows` for the features in `look` (by subtracting
-    /// `smaller` from the parent's, if given), and finds its best split.
-    fn leaf(
+impl Search<'_> {
+    /// Builds the histogram of the leaf with `rows`, and, given a larger sibling (its sums and its
+    /// parent's histogram), turns the parent's into the sibling's by subtraction; then finds both
+    /// best splits. Each feature is one task: it sums the leaf's rows in order, from their
+    /// gradients gathered once, as LightGBM does on one thread.
+    fn search(
         &self,
         rows: &[u32],
         sums: LeafSums,
-        look: &[bool],
         hist: &mut [Sum],
-        smaller: Option<&[Sum]>,
-    ) -> (Split, Vec<bool>) {
+        larger: Option<(LeafSums, &mut [Sum])>,
+        look: &[bool],
+        buffer: &mut Vec<GradPair>,
+    ) -> (Found, Option<Found>) {
         let data = self.data;
-        let node = NodeRows {
-            rows: Some(rows),
-            grads: self.grads,
+        let all = rows.len() == self.grads.len();
+        let ordered: &[GradPair] = if all {
+            self.grads
+        } else {
+            buffer.resize(rows.len(), [0.; 2]);
+            let g = &mut buffer[..rows.len()];
+            g.par_chunks_mut(ROWS)
+                .zip(rows.par_chunks(ROWS))
+                .for_each(|(g, rows)| {
+                    for (g, &r) in g.iter_mut().zip(rows) {
+                        *g = self.grads[r as usize];
+                    }
+                });
+            g
         };
-        let mut parts = by_group(hist, data);
-        let found: Vec<Vec<(Split, bool)>> = parts
-            .par_iter_mut()
-            .enumerate()
-            .map(|(g, part)| {
-                let group = &data.groups[g];
-                let used: Vec<usize> = group.features.clone().filter(|&k| look[k]).collect();
-                if used.is_empty() {
-                    return Vec::new();
-                }
-                let start = group.slots.start;
-                match smaller {
-                    None => {
-                        let positions: Vec<usize> =
-                            used.iter().map(|k| k - group.features.start).collect();
-                        histogram::build(group, &positions, node, part);
-                        for &k in &used {
-                            let s = &data.slots[k];
-                            fix(
-                                &mut part[s.start - start..s.end - start],
-                                data.mapper(k),
-                                sums,
-                            );
-                        }
-                    }
-                    Some(smaller) => {
-                        for &k in &used {
-                            let s = &data.slots[k];
-                            let (from, to) = (s.start - start, s.end - start);
-                            histogram::subtract(&mut part[from..to], &smaller[s.clone()]);
-                        }
-                    }
-                }
-                used.iter()
-                    .map(|&k| {
-                        let s = &data.slots[k];
-                        let h = &part[s.start - start..s.end - start];
-                        let mapper = data.mapper(k);
-                        if mapper.is_categorical() {
-                            split::categorical(k, h, mapper, sums, self.p)
-                        } else {
-                            split::numerical(k, h, mapper, sums, self.p)
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        let mut best = Split::NONE;
-        let mut ok = vec![false; data.n_inner()];
-        let looked = (0..data.n_inner()).filter(|&k| look[k]);
-        for (k, (split, splittable)) in looked.zip(found.into_iter().flatten()) {
-            ok[k] = splittable;
-            if split.better_than(&best) {
-                best = split;
+        let mut tasks: Vec<Task> = Vec::new();
+        let large_sums = larger.as_ref().map(|l| l.0);
+        let (mut rest, mut rest_large) = (hist, larger.map(|l| l.1));
+        for (k, &look) in look.iter().enumerate() {
+            let len = data.slots[k].len();
+            let (head, tail) = std::mem::take(&mut rest).split_at_mut(len);
+            rest = tail;
+            let head_large = rest_large.take().map(|r| {
+                let (h, t) = r.split_at_mut(len);
+                rest_large = Some(t);
+                h
+            });
+            if look {
+                tasks.push((k, head, head_large));
             }
         }
-        (best, ok)
+        let found: Vec<(usize, Best, Option<Best>)> = tasks
+            .into_par_iter()
+            .map(|(k, h, large)| {
+                let mapper = data.mapper(k);
+                h.fill([0.; 2]);
+                match &data.columns[k] {
+                    Codes::Narrow(c) => by_column(c, rows, all, ordered, h),
+                    Codes::Wide(c) => by_column(c, rows, all, ordered, h),
+                }
+                fix(h, mapper, sums);
+                let search = |h: &[Sum], sums| {
+                    if mapper.is_categorical() {
+                        split::categorical(k, h, mapper, sums, self.p)
+                    } else {
+                        split::numerical(k, h, mapper, sums, self.p)
+                    }
+                };
+                let other = large.map(|l| {
+                    histogram::subtract(l, h);
+                    search(l, large_sums.expect("with a larger leaf"))
+                });
+                (k, search(h, sums), other)
+            })
+            .collect();
+        let n = data.n_inner();
+        let mut best = (Split::NONE, vec![false; n]);
+        let mut best_large = large_sums.map(|_| (Split::NONE, vec![false; n]));
+        for (k, (split, ok), other) in found {
+            best.1[k] = ok;
+            if split.better_than(&best.0) {
+                best.0 = split;
+            }
+            if let (Some(b), Some((split, ok))) = (&mut best_large, other) {
+                b.1[k] = ok;
+                if split.better_than(&b.0) {
+                    b.0 = split;
+                }
+            }
+        }
+        (best, best_large)
+    }
+}
+
+/// A leaf's best split, and the features on which some split was good enough.
+type Found = (Split, Vec<bool>);
+/// One feature's best split, and whether any split was good enough.
+type Best = (Split, bool);
+/// A feature, its histogram in the leaf searched and, if any, in the larger sibling.
+type Task<'a> = (usize, &'a mut [Sum], Option<&'a mut [Sum]>);
+
+/// One feature's histogram over `rows`, whose gradients are `ordered` (or, with `all`, every row
+/// in order).
+fn by_column<C: Code>(codes: &[C], rows: &[u32], all: bool, ordered: &[GradPair], h: &mut [Sum]) {
+    let mut add = |code: &C, g: &GradPair| {
+        let s = &mut h[code.index()];
+        *s = [s[0] + f64::from(g[0]), s[1] + f64::from(g[1])];
+    };
+    if all {
+        codes.iter().zip(ordered).for_each(|(c, g)| add(c, g));
+    } else {
+        rows.iter()
+            .zip(ordered)
+            .for_each(|(&r, g)| add(&codes[r as usize], g));
     }
 }
 
@@ -319,19 +366,6 @@ fn fix(hist: &mut [Sum], mapper: &Mapper, sums: LeafSums) {
 
 fn take(pool: &mut Vec<Vec<Sum>>, slots: usize) -> Vec<Sum> {
     pool.pop().unwrap_or_else(|| vec![[0.; 2]; slots])
-}
-
-/// Cuts a histogram into one slice per group.
-fn by_group<'a>(hist: &'a mut [Sum], data: &Dataset) -> Vec<&'a mut [Sum]> {
-    let mut rest = hist;
-    data.groups
-        .iter()
-        .map(|g| {
-            let (head, tail) = std::mem::take(&mut rest).split_at_mut(g.slots.len());
-            rest = tail;
-            head
-        })
-        .collect()
 }
 
 /// Splits leaf `best` as its best split says: its left child keeps its number and the right one
@@ -480,6 +514,8 @@ impl Side<'_> {
 
 /// Puts the rows going left first, each side in its order. Returns how many go left.
 fn partition(side: &Side, rows: &mut [u32], moved: &mut [u32]) -> usize {
+    // Each block puts its left rows first and its right ones last, reversed; `gather` then puts
+    // them in place, each side in its order.
     let sizes: Vec<(usize, usize)> = rows
         .par_chunks(ROWS)
         .zip(moved.par_chunks_mut(ROWS))
@@ -493,6 +529,40 @@ fn partition(side: &Side, rows: &mut [u32], moved: &mut [u32]) -> usize {
         })
         .collect();
     let n_left = sizes.iter().map(|s| s.0).sum();
-    crate::xgboost::grow::gather(rows, moved, &sizes, n_left);
+    gather(rows, moved, &sizes, n_left);
     n_left
+}
+
+/// Copies each block's left values (first in `from`) and right ones (last, reversed) to `to`:
+/// all left ones, then all right ones, each in order.
+fn gather<T: Copy + Send + Sync>(
+    to: &mut [T],
+    from: &[T],
+    sizes: &[(usize, usize)],
+    n_left: usize,
+) {
+    if sizes.len() == 1 {
+        let (left, n) = (sizes[0].0, from.len());
+        to[..left].copy_from_slice(&from[..left]);
+        for (to, from) in to[left..n].iter_mut().zip(from[left..n].iter().rev()) {
+            *to = *from;
+        }
+        return;
+    }
+    let (mut lefts, mut rights) = to.split_at_mut(n_left);
+    let mut jobs = Vec::with_capacity(sizes.len());
+    for (block, &(l, r)) in from.chunks(ROWS).zip(sizes) {
+        let (left, rest) = std::mem::take(&mut lefts).split_at_mut(l);
+        lefts = rest;
+        let (right, rest) = std::mem::take(&mut rights).split_at_mut(r);
+        rights = rest;
+        jobs.push((block, left, right));
+    }
+    jobs.into_par_iter().for_each(|(block, left, right)| {
+        let (from_left, from_right) = block.split_at(left.len());
+        left.copy_from_slice(from_left);
+        for (to, from) in right.iter_mut().zip(from_right.iter().rev()) {
+            *to = *from;
+        }
+    });
 }
