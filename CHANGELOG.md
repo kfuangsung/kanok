@@ -6,6 +6,8 @@ is 0.x, a minor release may change the API; such changes are listed under "Chang
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
 ### Added
 
 - `LGBMRegressor` and `LGBMClassifier` (`kanok_core::lightgbm`): LightGBM's CPU `gbdt`, with its
@@ -13,7 +15,9 @@ is 0.x, a minor release may change the API; such changes are listed under "Chang
   one thread, node by node. They support NaN as missing, sample weights, bagging, `colsample_bytree`
   and early stopping. Columns listed in `categorical_feature` are split by category, as LightGBM
   does, and `data_sample_strategy="goss"` (or `boosting_type="goss"`) turns on GOSS.
-- `CONTRIBUTING.md` and `SECURITY.md`.
+- `CONTRIBUTING.md`, `SECURITY.md` and this changelog.
+- Releases wait for the maintainer's approval before publishing, and the workflows' actions are
+  pinned to commit SHAs.
 
 ## [0.8.0] - 2026-12-04
 
@@ -82,7 +86,8 @@ is 0.x, a minor release may change the API; such changes are listed under "Chang
   neighbors).
 - `LinearRegression`, `Ridge`, `Lasso` and `LogisticRegression`.
 
-[Unreleased]: https://github.com/kfuangsung/kanok/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/kfuangsung/kanok/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/kfuangsung/kanok/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/kfuangsung/kanok/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/kfuangsung/kanok/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/kfuangsung/kanok/compare/v0.5.0...v0.6.0
