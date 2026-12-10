@@ -104,31 +104,36 @@ impl Objective {
                 }),
             Self::Multiclass(k) => {
                 let factor = k as f64 / (k as f64 - 1.);
-                let rows: Vec<Vec<GradPair>> = (0..y.len())
-                    .into_par_iter()
-                    .with_min_len(CHUNK)
-                    .map(|i| {
-                        let mut p = scores[i * columns..(i + 1) * columns].to_vec();
-                        softmax(&mut p);
-                        let w = weight(i).map(f64::from);
-                        p.iter()
-                            .enumerate()
-                            .map(|(c, &p)| {
-                                let g = if y[i] as usize == c { p - 1. } else { p };
-                                let h = factor * p * (1. - p);
-                                match w {
-                                    Some(w) => [(g * w) as f32, (h * w) as f32],
-                                    None => [g as f32, h as f32],
-                                }
-                            })
-                            .collect()
-                    })
-                    .collect();
-                for (i, row) in rows.into_iter().enumerate() {
-                    for (c, g) in row.into_iter().enumerate() {
-                        out[c][i] = g;
+                // The rows of each block, in every class's column.
+                let mut blocks: Vec<Vec<&mut [GradPair]>> = Vec::new();
+                for column in out.iter_mut() {
+                    for (b, part) in column.chunks_mut(CHUNK).enumerate() {
+                        if b == blocks.len() {
+                            blocks.push(Vec::with_capacity(k));
+                        }
+                        blocks[b].push(part);
                     }
                 }
+                blocks
+                    .into_par_iter()
+                    .enumerate()
+                    .for_each(|(b, mut parts)| {
+                        let mut p = vec![0.; k];
+                        for j in 0..parts[0].len() {
+                            let i = b * CHUNK + j;
+                            p.copy_from_slice(&scores[i * columns..(i + 1) * columns]);
+                            softmax(&mut p);
+                            let w = weight(i).map(f64::from);
+                            for (c, (&p, part)) in p.iter().zip(parts.iter_mut()).enumerate() {
+                                let g = if y[i] as usize == c { p - 1. } else { p };
+                                let h = factor * p * (1. - p);
+                                part[j] = match w {
+                                    Some(w) => [(g * w) as f32, (h * w) as f32],
+                                    None => [g as f32, h as f32],
+                                };
+                            }
+                        }
+                    });
             }
         }
     }

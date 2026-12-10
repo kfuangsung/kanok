@@ -709,7 +709,7 @@ fn train(
     let mut bagging = Bagging::new(n, p, seeds.bagging);
     let mut goss = Goss::new(n, p, seeds.bagging);
     let mut sampler = Columns::new(data.n_inner(), p.colsample_bytree, seeds.feature_fraction);
-    let mut work = Workspace::default();
+    let mut work: Vec<Workspace> = (0..columns).map(|_| Workspace::default()).collect();
     let mut model = LgbmModel {
         objective,
         n_features: x.ncols(),
@@ -724,26 +724,37 @@ fn train(
         if let Some(goss) = &mut goss {
             bag = goss.rows(round, &mut grads).map(<[u32]>::to_vec);
         }
+        // The features of each tree, drawn in LightGBM's order; then the trees of the round,
+        // which all start from the same gradients, grown side by side.
+        let used: Vec<Option<Vec<bool>>> = (0..columns)
+            .map(|c| (need_train[c] && data.n_inner() > 0).then(|| sampler.draw()))
+            .collect();
+        let grown: Vec<Option<grow::Result>> = work
+            .par_iter_mut()
+            .zip(&grads)
+            .zip(&used)
+            .map(|((work, grads), used)| {
+                let used = used.as_ref()?;
+                Some(grow::grow(&data, grads, bag.as_deref(), used, p, work))
+            })
+            .collect();
         let mut grew = false;
-        for (column, grads) in grads.iter().enumerate() {
+        for (column, grown) in grown.into_iter().enumerate() {
             let mut tree = None;
-            if need_train[column] && data.n_inner() > 0 {
-                let used = sampler.draw();
-                let (mut grown, leaf_rows) =
-                    grow::grow(&data, grads, bag.as_deref(), &used, p, &mut work);
-                if grown.leaves.len() > 1 {
-                    shrink(&mut grown, p.learning_rate);
-                    match &bag {
-                        None => {
-                            add_by_leaf(&grown, &leaf_rows, column, columns, &mut scores);
-                        }
-                        Some(_) => add_by_bins(&grown, &data, column, columns, &mut scores),
+            if let Some((mut grown, leaf_rows)) = grown
+                && grown.leaves.len() > 1
+            {
+                shrink(&mut grown, p.learning_rate);
+                match &bag {
+                    None => {
+                        add_by_leaf(&grown, &leaf_rows, column, columns, &mut scores);
                     }
-                    if round == 0 && init[column] != 0. {
-                        add_bias(&mut grown, init[column]);
-                    }
-                    tree = Some(nodes(&grown, &data));
+                    Some(_) => add_by_bins(&grown, &data, column, columns, &mut scores),
                 }
+                if round == 0 && init[column] != 0. {
+                    add_bias(&mut grown, init[column]);
+                }
+                tree = Some(nodes(&grown, &data));
             }
             let tree = tree.unwrap_or_else(|| {
                 // A tree that couldn't split adds the starting score once, then nothing.
@@ -823,11 +834,25 @@ fn add_by_leaf(
     columns: usize,
     scores: &mut [f64],
 ) {
-    for (leaf, rows) in tree.leaves.iter().zip(leaf_rows) {
-        for &row in rows.iter() {
-            scores[row as usize * columns + column] += leaf.value;
-        }
-    }
+    /// The scores, written by several threads at rows that no two of them share.
+    struct Shared(*mut f64);
+    // SAFETY: every row is in exactly one leaf, so no score is written twice.
+    unsafe impl Sync for Shared {}
+    let n = scores.len();
+    let out = Shared(scores.as_mut_ptr());
+    let out = &out;
+    tree.leaves
+        .par_iter()
+        .zip(leaf_rows)
+        .flat_map(|(leaf, rows)| rows.par_chunks(1 << 14).map(move |r| (leaf.value, r)))
+        .for_each(|(value, rows)| {
+            for &row in rows {
+                let at = row as usize * columns + column;
+                assert!(at < n);
+                // SAFETY: in bounds (above), and no other thread writes this row (see `Shared`).
+                unsafe { *out.0.add(at) += value };
+            }
+        });
 }
 
 /// Adds the tree's value to every training row's score, finding the leaves from the bins.

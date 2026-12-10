@@ -136,6 +136,11 @@ impl Scan<'_> {
         let mut best: Option<Found> = None;
         for t in (1..self.num_bin - usize::from(na)).rev() {
             let [g, h] = self.hist[t];
+            if g == 0. && h == 0. && best.is_some() {
+                // An empty bin after one that was kept changes nothing: the same gain can't
+                // beat it.
+                continue;
+            }
             right_g += g;
             right_h += h;
             right_n += self.count(h);
@@ -188,6 +193,9 @@ impl Scan<'_> {
         for t in 0..self.num_bin - 1 {
             if t >= first {
                 let [g, h] = self.hist[t];
+                if g == 0. && h == 0. && best.is_some() {
+                    continue;
+                }
                 left_g += g;
                 left_h += h;
                 left_n += self.count(h);
