@@ -61,7 +61,43 @@ of them. Row and feature sampling (`subsample`, `colsample_bytree`) draw differe
 XGBoost's. Not included: ranking, `dart` and `gblinear`, categorical features, sparse input,
 custom objectives, `grow_policy="lossguide"`, and XGBoost's model files.
 
+## LightGBM
+
+`LGBMRegressor` and `LGBMClassifier` are LightGBM's CPU `gbdt`, with its parameter names and
+defaults. They find the bins on the same sample of rows, grow each tree leaf by leaf (the leaf whose
+best split gains the most is split next, up to `num_leaves`), and draw bags, features and GOSS
+samples with LightGBM's own random numbers, so they grow the same trees as the lightgbm library on
+one thread, node by node. NaN marks a missing value. Columns named in `categorical_feature` hold
+categories, split as LightGBM splits them.
+
+```python
+import numpy as np
+from kanok import LGBMClassifier, LGBMRegressor
+
+rng = np.random.default_rng(0)
+X = rng.normal(size=(2_000, 10)).astype(np.float32)
+X[:, 9] = rng.integers(0, 12, 2_000)                         # a column of 12 categories
+X[rng.random(X.shape) < 0.1] = np.nan                       # missing values are allowed
+y = np.nan_to_num(X[:, 0]) * 2 + np.nan_to_num(X[:, 9]) % 3 + 0.1 * rng.normal(size=2_000)
+labels = np.where(y > 1, "up", "down")
+
+reg = LGBMRegressor(num_leaves=15, learning_rate=0.1).fit(X, y, categorical_feature=[9])
+reg.predict(X)
+reg.feature_importances_                                    # splits per feature
+
+clf = LGBMClassifier(n_estimators=500, early_stopping_round=10, data_sample_strategy="goss")
+clf.fit(X[:1_500], labels[:1_500], eval_set=[(X[1_500:], labels[1_500:])])
+clf.best_iteration_, clf.evals_result_["valid_0"]["binary_logloss"][:3]
+clf.predict_proba(X[1_500:])
+```
+
+Training uses all cores (limit with `RAYON_NUM_THREADS`), and the model is the same on any number
+of them. GOSS draws its rows as lightgbm does on one thread. Not included: `dart` and `rf`, EFB
+(feature bundling, which changes speed but not the trees), ranking, custom objectives, linear trees,
+monotone constraints, sparse input, and LightGBM's model files.
+
 API: {class}`kanok.DecisionTreeClassifier`, {class}`kanok.DecisionTreeRegressor`,
 {class}`kanok.RandomForestClassifier`, {class}`kanok.RandomForestRegressor`,
 {class}`kanok.GradientBoostingClassifier`, {class}`kanok.GradientBoostingRegressor`,
-{class}`kanok.XGBClassifier`, {class}`kanok.XGBRegressor`.
+{class}`kanok.XGBClassifier`, {class}`kanok.XGBRegressor`, {class}`kanok.LGBMClassifier`,
+{class}`kanok.LGBMRegressor`.
